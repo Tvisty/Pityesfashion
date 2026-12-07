@@ -25,6 +25,14 @@
           "description": "ISO timestamp of the latest stock or price update.",
           "minLength": 1,
           "maxLength": 64
+        },
+        "isActive": {
+          "type": "boolean",
+          "description": "Whether this garment model is visible to storefront customers (defaults to true when omitted)."
+        },
+        "hiddenColorIds": {
+          "type": "array",
+          "description": "Optional list of deactivated color variant IDs hidden from storefront customers (max 20 entries)."
         }
       },
       "required": ["id", "priceRon", "sizes", "updatedAt"]

@@ -24,6 +24,10 @@ import {
   setProductSizeAvailability,
   setAllSizesAvailabilityForProduct,
   applyOrderToStock,
+  getVisibleStorefrontProducts,
+  setProductActive,
+  setCategoryProductsActive,
+  toggleProductColorVisibility,
 } from './utils/shopLogic';
 import { GarmentHangerSvg } from './components/GarmentHangerSvg';
 import { ProductFocusModal } from './components/ProductFocusModal';
@@ -63,6 +67,10 @@ function loadInitialProducts(): ProductItem[] {
       return {
         ...defaultProd,
         priceRon: typeof savedProd.priceRon === 'number' ? savedProd.priceRon : defaultProd.priceRon,
+        isActive: typeof savedProd.isActive === 'boolean' ? savedProd.isActive : true,
+        hiddenColorIds: Array.isArray(savedProd.hiddenColorIds)
+          ? savedProd.hiddenColorIds.filter((id): id is string => typeof id === 'string')
+          : [],
         sizes: defaultProd.sizes.map((defaultSz) => {
           const savedSz = savedProd.sizes?.find((s) => s.code === defaultSz.code);
           if (!savedSz) return defaultSz;
@@ -170,6 +178,10 @@ export default function App() {
           return {
             ...prod,
             priceRon: typeof remote.priceRon === 'number' ? remote.priceRon : prod.priceRon,
+            isActive: typeof remote.isActive === 'boolean' ? remote.isActive : true,
+            hiddenColorIds: Array.isArray(remote.hiddenColorIds)
+              ? remote.hiddenColorIds.filter((id): id is string => typeof id === 'string')
+              : [],
             sizes: prod.sizes.map((sz) => {
               const remoteSz = remote.sizes?.find((s) => s.code === sz.code);
               if (!remoteSz) return sz;
@@ -186,13 +198,26 @@ export default function App() {
         })
       );
       setCart((prevCart) =>
-        prevCart.map((item) => {
-          const remote = inventoryById[item.productId];
-          if (!remote || typeof remote.priceRon !== 'number') return item;
-          return item.priceRon === remote.priceRon
-            ? item
-            : { ...item, priceRon: remote.priceRon };
-        })
+        prevCart
+          .filter((item) => {
+            const remote = inventoryById[item.productId];
+            if (!remote) return true;
+            if (remote.isActive === false) return false;
+            if (
+              Array.isArray(remote.hiddenColorIds) &&
+              remote.hiddenColorIds.includes(item.color.id)
+            ) {
+              return false;
+            }
+            return true;
+          })
+          .map((item) => {
+            const remote = inventoryById[item.productId];
+            if (!remote || typeof remote.priceRon !== 'number') return item;
+            return item.priceRon === remote.priceRon
+              ? item
+              : { ...item, priceRon: remote.priceRon };
+          })
       );
     });
 
@@ -291,14 +316,46 @@ export default function App() {
     }
   }, [cart]);
 
+  const visibleProducts = useMemo(
+    () => getVisibleStorefrontProducts(products),
+    [products]
+  );
+
+  const visibleCategoryCounts = useMemo(
+    () => ({
+      'paltoane-barbati': filterProductsByCategory(visibleProducts, 'paltoane-barbati').length,
+      'costume-barbati': filterProductsByCategory(visibleProducts, 'costume-barbati').length,
+      'paltoane-femei': filterProductsByCategory(visibleProducts, 'paltoane-femei').length,
+      toate: visibleProducts.length,
+    }),
+    [visibleProducts]
+  );
+
+  // If the active category has no visible models left, automatically switch to an available category
+  useEffect(() => {
+    if (activeCategory !== 'toate' && visibleCategoryCounts[activeCategory] === 0) {
+      if (visibleCategoryCounts['paltoane-femei'] > 0) {
+        setActiveCategory('paltoane-femei');
+      } else if (visibleCategoryCounts['paltoane-barbati'] > 0) {
+        setActiveCategory('paltoane-barbati');
+      } else if (visibleCategoryCounts['costume-barbati'] > 0) {
+        setActiveCategory('costume-barbati');
+      } else {
+        setActiveCategory('toate');
+      }
+      setRackPage(0);
+    }
+  }, [activeCategory, visibleCategoryCounts]);
+
   const focusedProduct = useMemo(
-    () => (focusedProductId ? products.find((p) => p.id === focusedProductId) || null : null),
-    [products, focusedProductId]
+    () =>
+      focusedProductId ? visibleProducts.find((p) => p.id === focusedProductId) || null : null,
+    [visibleProducts, focusedProductId]
   );
 
   const filteredProducts = useMemo(
-    () => filterProductsByCategory(products, activeCategory),
-    [products, activeCategory]
+    () => filterProductsByCategory(visibleProducts, activeCategory),
+    [visibleProducts, activeCategory]
   );
 
   const itemsPerRack = 4;
@@ -422,6 +479,58 @@ export default function App() {
     }
   };
 
+  const handleAdminToggleProductActive = (productId: string, isActive: boolean) => {
+    const updatedProducts = setProductActive(products, productId, isActive);
+    setProducts(updatedProducts);
+    const target = updatedProducts.find((p) => p.id === productId);
+    if (target) {
+      void saveProductInventoryToDb(target);
+    }
+    if (!isActive) {
+      setCart((prev) => prev.filter((item) => item.productId !== productId));
+      if (focusedProductId === productId) {
+        setFocusedProductId(null);
+      }
+    }
+  };
+
+  const handleAdminSetCategoryProductsActive = (
+    category: GarmentCategory,
+    isActive: boolean
+  ) => {
+    const updatedProducts = setCategoryProductsActive(products, category, isActive);
+    setProducts(updatedProducts);
+    const deactivatedIds = new Set<string>();
+    for (const prod of updatedProducts) {
+      if (category === 'toate' || prod.category === category) {
+        void saveProductInventoryToDb(prod);
+        if (!isActive) {
+          deactivatedIds.add(prod.id);
+        }
+      }
+    }
+    if (!isActive && deactivatedIds.size > 0) {
+      setCart((prev) => prev.filter((item) => !deactivatedIds.has(item.productId)));
+      if (focusedProductId && deactivatedIds.has(focusedProductId)) {
+        setFocusedProductId(null);
+      }
+    }
+  };
+
+  const handleAdminToggleColorVisibility = (productId: string, colorId: string) => {
+    const updatedProducts = toggleProductColorVisibility(products, productId, colorId);
+    setProducts(updatedProducts);
+    const target = updatedProducts.find((p) => p.id === productId);
+    if (target) {
+      void saveProductInventoryToDb(target);
+      if (target.hiddenColorIds?.includes(colorId)) {
+        setCart((prev) =>
+          prev.filter((item) => !(item.productId === productId && item.color.id === colorId))
+        );
+      }
+    }
+  };
+
   const handleAdminUpdateOrderStatus = (orderId: string, status: OrderStatus) => {
     setOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, status } : o)));
     void updateOrderStatusInDb(orderId, status);
@@ -461,58 +570,66 @@ export default function App() {
               aria-label="Navigare principală"
               className="hidden md:flex items-center gap-8 text-xs uppercase tracking-wider font-semibold text-[#575551]"
             >
-              <a
-                href="#paltoane-barbati"
-                onClick={(e) => {
-                  e.preventDefault();
-                  handleSelectCategory('paltoane-barbati');
-                  document.getElementById('rack')?.scrollIntoView({ behavior: 'smooth' });
-                }}
-                className={`hover:text-[#141413] transition-colors whitespace-nowrap shrink-0 ${
-                  activeCategory === 'paltoane-barbati' ? 'text-[#141413] underline underline-offset-4' : ''
-                }`}
-              >
-                Paltoane Bărbați
-              </a>
-              <a
-                href="#costume-barbati"
-                onClick={(e) => {
-                  e.preventDefault();
-                  handleSelectCategory('costume-barbati');
-                  document.getElementById('rack')?.scrollIntoView({ behavior: 'smooth' });
-                }}
-                className={`hover:text-[#141413] transition-colors whitespace-nowrap shrink-0 ${
-                  activeCategory === 'costume-barbati' ? 'text-[#141413] underline underline-offset-4' : ''
-                }`}
-              >
-                Costume Bărbați
-              </a>
-              <a
-                href="#paltoane-femei"
-                onClick={(e) => {
-                  e.preventDefault();
-                  handleSelectCategory('paltoane-femei');
-                  document.getElementById('rack')?.scrollIntoView({ behavior: 'smooth' });
-                }}
-                className={`hover:text-[#141413] transition-colors whitespace-nowrap shrink-0 ${
-                  activeCategory === 'paltoane-femei' ? 'text-[#141413] underline underline-offset-4' : ''
-                }`}
-              >
-                Paltoane Femei
-              </a>
-              <a
-                href="#toate"
-                onClick={(e) => {
-                  e.preventDefault();
-                  handleSelectCategory('toate');
-                  document.getElementById('rack')?.scrollIntoView({ behavior: 'smooth' });
-                }}
-                className={`hover:text-[#141413] transition-colors whitespace-nowrap shrink-0 ${
-                  activeCategory === 'toate' ? 'text-[#141413] underline underline-offset-4' : ''
-                }`}
-              >
-                Toate Modelele
-              </a>
+              {visibleCategoryCounts['paltoane-barbati'] > 0 && (
+                <a
+                  href="#paltoane-barbati"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    handleSelectCategory('paltoane-barbati');
+                    document.getElementById('rack')?.scrollIntoView({ behavior: 'smooth' });
+                  }}
+                  className={`hover:text-[#141413] transition-colors whitespace-nowrap shrink-0 ${
+                    activeCategory === 'paltoane-barbati' ? 'text-[#141413] underline underline-offset-4' : ''
+                  }`}
+                >
+                  Paltoane Bărbați
+                </a>
+              )}
+              {visibleCategoryCounts['costume-barbati'] > 0 && (
+                <a
+                  href="#costume-barbati"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    handleSelectCategory('costume-barbati');
+                    document.getElementById('rack')?.scrollIntoView({ behavior: 'smooth' });
+                  }}
+                  className={`hover:text-[#141413] transition-colors whitespace-nowrap shrink-0 ${
+                    activeCategory === 'costume-barbati' ? 'text-[#141413] underline underline-offset-4' : ''
+                  }`}
+                >
+                  Costume Bărbați
+                </a>
+              )}
+              {visibleCategoryCounts['paltoane-femei'] > 0 && (
+                <a
+                  href="#paltoane-femei"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    handleSelectCategory('paltoane-femei');
+                    document.getElementById('rack')?.scrollIntoView({ behavior: 'smooth' });
+                  }}
+                  className={`hover:text-[#141413] transition-colors whitespace-nowrap shrink-0 ${
+                    activeCategory === 'paltoane-femei' ? 'text-[#141413] underline underline-offset-4' : ''
+                  }`}
+                >
+                  Paltoane Femei
+                </a>
+              )}
+              {visibleCategoryCounts.toate > 0 && (
+                <a
+                  href="#toate"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    handleSelectCategory('toate');
+                    document.getElementById('rack')?.scrollIntoView({ behavior: 'smooth' });
+                  }}
+                  className={`hover:text-[#141413] transition-colors whitespace-nowrap shrink-0 ${
+                    activeCategory === 'toate' ? 'text-[#141413] underline underline-offset-4' : ''
+                  }`}
+                >
+                  Toate Modelele
+                </a>
+              )}
             </nav>
 
             {/* Zone 3: Contul Meu (Optional Login / Order Tracking) + Refined Boutique Coș Button */}
@@ -636,66 +753,82 @@ export default function App() {
               </h1>
             </div>
 
-            <div
-              className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1 p-1 bg-[#E0DDD5] rounded-2xl w-full sm:w-auto self-start lg:self-auto"
-              role="tablist"
-              aria-label="Filtrează categoriile PIT YES"
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeCategory === 'paltoane-barbati'}
-                onClick={() => handleSelectCategory('paltoane-barbati')}
-                className={`px-2.5 sm:px-4 py-2 text-[11px] sm:text-xs font-semibold rounded-xl transition-colors cursor-pointer text-center whitespace-nowrap shrink-0 ${
-                  activeCategory === 'paltoane-barbati'
-                    ? 'bg-[#141413] text-white shadow-xs'
-                    : 'text-[#575551] hover:text-[#141413]'
-                }`}
+            {visibleCategoryCounts.toate > 0 && (
+              <div
+                className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1 p-1 bg-[#E0DDD5] rounded-2xl w-full sm:w-auto self-start lg:self-auto"
+                role="tablist"
+                aria-label="Filtrează categoriile PIT YES"
               >
-                <span className="sm:hidden">Paltoane Bărbați (4)</span>
-                <span className="hidden sm:inline">Paltoane / Jachete Bărbați (4)</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeCategory === 'costume-barbati'}
-                onClick={() => handleSelectCategory('costume-barbati')}
-                className={`px-2.5 sm:px-4 py-2 text-[11px] sm:text-xs font-semibold rounded-xl transition-colors cursor-pointer text-center whitespace-nowrap shrink-0 ${
-                  activeCategory === 'costume-barbati'
-                    ? 'bg-[#141413] text-white shadow-xs'
-                    : 'text-[#575551] hover:text-[#141413]'
-                }`}
-              >
-                Costume Bărbați (5)
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeCategory === 'paltoane-femei'}
-                onClick={() => handleSelectCategory('paltoane-femei')}
-                className={`px-2.5 sm:px-4 py-2 text-[11px] sm:text-xs font-semibold rounded-xl transition-colors cursor-pointer text-center whitespace-nowrap shrink-0 ${
-                  activeCategory === 'paltoane-femei'
-                    ? 'bg-[#141413] text-white shadow-xs'
-                    : 'text-[#575551] hover:text-[#141413]'
-                }`}
-              >
-                <span className="sm:hidden">Paltoane Femei (7)</span>
-                <span className="hidden sm:inline">Paltoane / Jachete Femei (7)</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeCategory === 'toate'}
-                onClick={() => handleSelectCategory('toate')}
-                className={`px-2.5 sm:px-4 py-2 text-[11px] sm:text-xs font-semibold rounded-xl transition-colors cursor-pointer text-center whitespace-nowrap shrink-0 ${
-                  activeCategory === 'toate'
-                    ? 'bg-[#141413] text-white shadow-xs'
-                    : 'text-[#575551] hover:text-[#141413]'
-                }`}
-              >
-                Toate Modelele (16)
-              </button>
-            </div>
+                {visibleCategoryCounts['paltoane-barbati'] > 0 && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeCategory === 'paltoane-barbati'}
+                    onClick={() => handleSelectCategory('paltoane-barbati')}
+                    className={`px-2.5 sm:px-4 py-2 text-[11px] sm:text-xs font-semibold rounded-xl transition-colors cursor-pointer text-center whitespace-nowrap shrink-0 ${
+                      activeCategory === 'paltoane-barbati'
+                        ? 'bg-[#141413] text-white shadow-xs'
+                        : 'text-[#575551] hover:text-[#141413]'
+                    }`}
+                  >
+                    <span className="sm:hidden">
+                      Paltoane Bărbați ({visibleCategoryCounts['paltoane-barbati']})
+                    </span>
+                    <span className="hidden sm:inline">
+                      Paltoane / Jachete Bărbați ({visibleCategoryCounts['paltoane-barbati']})
+                    </span>
+                  </button>
+                )}
+                {visibleCategoryCounts['costume-barbati'] > 0 && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeCategory === 'costume-barbati'}
+                    onClick={() => handleSelectCategory('costume-barbati')}
+                    className={`px-2.5 sm:px-4 py-2 text-[11px] sm:text-xs font-semibold rounded-xl transition-colors cursor-pointer text-center whitespace-nowrap shrink-0 ${
+                      activeCategory === 'costume-barbati'
+                        ? 'bg-[#141413] text-white shadow-xs'
+                        : 'text-[#575551] hover:text-[#141413]'
+                    }`}
+                  >
+                    Costume Bărbați ({visibleCategoryCounts['costume-barbati']})
+                  </button>
+                )}
+                {visibleCategoryCounts['paltoane-femei'] > 0 && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeCategory === 'paltoane-femei'}
+                    onClick={() => handleSelectCategory('paltoane-femei')}
+                    className={`px-2.5 sm:px-4 py-2 text-[11px] sm:text-xs font-semibold rounded-xl transition-colors cursor-pointer text-center whitespace-nowrap shrink-0 ${
+                      activeCategory === 'paltoane-femei'
+                        ? 'bg-[#141413] text-white shadow-xs'
+                        : 'text-[#575551] hover:text-[#141413]'
+                    }`}
+                  >
+                    <span className="sm:hidden">
+                      Paltoane Femei ({visibleCategoryCounts['paltoane-femei']})
+                    </span>
+                    <span className="hidden sm:inline">
+                      Paltoane / Jachete Femei ({visibleCategoryCounts['paltoane-femei']})
+                    </span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeCategory === 'toate'}
+                  onClick={() => handleSelectCategory('toate')}
+                  className={`px-2.5 sm:px-4 py-2 text-[11px] sm:text-xs font-semibold rounded-xl transition-colors cursor-pointer text-center whitespace-nowrap shrink-0 ${
+                    activeCategory === 'toate'
+                      ? 'bg-[#141413] text-white shadow-xs'
+                      : 'text-[#575551] hover:text-[#141413]'
+                  }`}
+                >
+                  Toate Modelele ({visibleCategoryCounts.toate})
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Quick Model Pills for Current Category (when > 4 models in category, e.g., Costume Bărbați or Paltoane Femei) */}
@@ -773,7 +906,16 @@ export default function App() {
               <div className="w-[2px] h-4 bg-[#141413] absolute right-0 -top-[7px]" />
             </div>
 
-            {/* Garments Grid: 2 hangers per row on mobile (true boutique rack feel!), 2 on tablet, 4 on desktop */}
+            {visibleRackProducts.length === 0 ? (
+              <div className="py-16 px-6 text-center rounded-3xl border border-dashed border-[#141413]/20 bg-[#F6F4F0]/70 space-y-2">
+                <p className="font-serif text-2xl font-bold text-[#141413]">
+                  Colecția este în curs de actualizare
+                </p>
+                <p className="text-sm text-[#575551]">
+                  Momentan nu există modele active în această categorie. Revino în curând.
+                </p>
+              </div>
+            ) : (
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-x-3.5 gap-y-7 sm:gap-7">
               {visibleRackProducts.map((product) => {
                 const selectedColorId = rackSelectedColors[product.id];
@@ -860,6 +1002,7 @@ export default function App() {
                 );
               })}
             </div>
+            )}
           </div>
         </main>
       </div>
@@ -892,58 +1035,66 @@ export default function App() {
                 Colecții pe Umerașe
               </h3>
               <ul className="space-y-2.5 text-sm text-[#575551]">
-                <li>
-                  <a
-                    href="#paltoane-femei"
-                    onClick={(e) => {
-                      e.preventDefault();
-                      handleSelectCategory('paltoane-femei');
-                      document.getElementById('rack')?.scrollIntoView({ behavior: 'smooth' });
-                    }}
-                    className="hover:text-[#D91C24] transition-colors"
-                  >
-                    Paltoane / Jachete Femei (34–56)
-                  </a>
-                </li>
-                <li>
-                  <a
-                    href="#paltoane-barbati"
-                    onClick={(e) => {
-                      e.preventDefault();
-                      handleSelectCategory('paltoane-barbati');
-                      document.getElementById('rack')?.scrollIntoView({ behavior: 'smooth' });
-                    }}
-                    className="hover:text-[#D91C24] transition-colors"
-                  >
-                    Paltoane / Jachete Bărbați (46–62)
-                  </a>
-                </li>
-                <li>
-                  <a
-                    href="#costume-barbati"
-                    onClick={(e) => {
-                      e.preventDefault();
-                      handleSelectCategory('costume-barbati');
-                      document.getElementById('rack')?.scrollIntoView({ behavior: 'smooth' });
-                    }}
-                    className="hover:text-[#D91C24] transition-colors"
-                  >
-                    Costume Bărbați & Veste (42–66)
-                  </a>
-                </li>
-                <li>
-                  <a
-                    href="#toate"
-                    onClick={(e) => {
-                      e.preventDefault();
-                      handleSelectCategory('toate');
-                      document.getElementById('rack')?.scrollIntoView({ behavior: 'smooth' });
-                    }}
-                    className="hover:text-[#D91C24] transition-colors"
-                  >
-                    Toate Modelele PIT YES (16)
-                  </a>
-                </li>
+                {visibleCategoryCounts['paltoane-femei'] > 0 && (
+                  <li>
+                    <a
+                      href="#paltoane-femei"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        handleSelectCategory('paltoane-femei');
+                        document.getElementById('rack')?.scrollIntoView({ behavior: 'smooth' });
+                      }}
+                      className="hover:text-[#D91C24] transition-colors"
+                    >
+                      Paltoane / Jachete Femei (34–56)
+                    </a>
+                  </li>
+                )}
+                {visibleCategoryCounts['paltoane-barbati'] > 0 && (
+                  <li>
+                    <a
+                      href="#paltoane-barbati"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        handleSelectCategory('paltoane-barbati');
+                        document.getElementById('rack')?.scrollIntoView({ behavior: 'smooth' });
+                      }}
+                      className="hover:text-[#D91C24] transition-colors"
+                    >
+                      Paltoane / Jachete Bărbați (46–62)
+                    </a>
+                  </li>
+                )}
+                {visibleCategoryCounts['costume-barbati'] > 0 && (
+                  <li>
+                    <a
+                      href="#costume-barbati"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        handleSelectCategory('costume-barbati');
+                        document.getElementById('rack')?.scrollIntoView({ behavior: 'smooth' });
+                      }}
+                      className="hover:text-[#D91C24] transition-colors"
+                    >
+                      Costume Bărbați & Veste (42–66)
+                    </a>
+                  </li>
+                )}
+                {visibleCategoryCounts.toate > 0 && (
+                  <li>
+                    <a
+                      href="#toate"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        handleSelectCategory('toate');
+                        document.getElementById('rack')?.scrollIntoView({ behavior: 'smooth' });
+                      }}
+                      className="hover:text-[#D91C24] transition-colors"
+                    >
+                      Toate Modelele PIT YES ({visibleCategoryCounts.toate})
+                    </a>
+                  </li>
+                )}
               </ul>
             </div>
 
@@ -1015,7 +1166,7 @@ export default function App() {
           <ProductFocusModal
             key="product-focus-modal"
             product={focusedProduct}
-            totalCount={products.length}
+            totalCount={visibleProducts.length}
             initialColor={focusedColor}
             onClose={() => setFocusedProductId(null)}
             onNavigate={handleNavigateFocused}
@@ -1072,6 +1223,9 @@ export default function App() {
           onSetAllSizesStock={handleAdminSetAllSizesStock}
           onSetSizeAvailability={handleAdminSetSizeAvailability}
           onSetAllSizesAvailable={handleAdminSetAllSizesAvailable}
+          onToggleProductActive={handleAdminToggleProductActive}
+          onSetCategoryProductsActive={handleAdminSetCategoryProductsActive}
+          onToggleColorVisibility={handleAdminToggleColorVisibility}
           onUpdateOrderStatus={handleAdminUpdateOrderStatus}
           onDeleteOrder={handleAdminDeleteOrder}
         />

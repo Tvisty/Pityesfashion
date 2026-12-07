@@ -106,6 +106,8 @@ export interface ProductInventoryDoc {
   priceRon: number;
   sizes: SizeOption[];
   updatedAt: string;
+  isActive?: boolean;
+  hiddenColorIds?: string[];
 }
 
 export interface CustomerProfile {
@@ -128,6 +130,18 @@ export interface SuperadminRecord {
 }
 
 export function sanitizeProductPayload(product: ProductItem): ProductInventoryDoc {
+  const validColorIds = new Set(product.colors.map((c) => c.id));
+  const safeHiddenColors = Array.isArray(product.hiddenColorIds)
+    ? Array.from(
+        new Set(
+          product.hiddenColorIds
+            .filter((id): id is string => typeof id === 'string' && validColorIds.has(id))
+            .map((id) => id.trim().slice(0, 64))
+            .filter((id) => id.length >= 1)
+        )
+      ).slice(0, 20)
+    : [];
+
   return {
     id: String(product.id).slice(0, 64),
     priceRon: Math.max(1, Math.min(100000, Math.round(Number(product.priceRon) || 1))),
@@ -141,6 +155,8 @@ export function sanitizeProductPayload(product: ProductItem): ProductInventoryDo
       };
     }),
     updatedAt: new Date().toISOString().slice(0, 64),
+    isActive: product.isActive !== false,
+    hiddenColorIds: safeHiddenColors,
   };
 }
 

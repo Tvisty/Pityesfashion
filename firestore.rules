@@ -36,7 +36,7 @@ service cloud.firestore {
     // Validation Blueprint: ProductInventory (/products/{productId})
     function isValidProduct(data) {
       return data.keys().hasAll(['id', 'priceRon', 'sizes', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'priceRon', 'sizes', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'priceRon', 'sizes', 'updatedAt', 'isActive', 'hiddenColorIds']) &&
         data.id is string &&
         data.id.size() >= 1 &&
         data.id.size() <= 64 &&
@@ -50,7 +50,23 @@ service cloud.firestore {
         data.sizes[0] is map &&
         data.updatedAt is string &&
         data.updatedAt.size() >= 1 &&
-        data.updatedAt.size() <= 64;
+        data.updatedAt.size() <= 64 &&
+        (!('isActive' in data) || data.isActive is bool) &&
+        (
+          !('hiddenColorIds' in data) ||
+          (
+            data.hiddenColorIds is list &&
+            data.hiddenColorIds.size() <= 20 &&
+            (
+              data.hiddenColorIds.size() == 0 ||
+              (
+                data.hiddenColorIds[0] is string &&
+                data.hiddenColorIds[0].size() >= 1 &&
+                data.hiddenColorIds[0].size() <= 64
+              )
+            )
+          )
+        );
     }
 
     // Validation Blueprint: Customer Map inside CustomerOrder
@@ -170,7 +186,7 @@ service cloud.firestore {
         incoming().id == existing().id &&
         (
           isAdmin() ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['priceRon', 'sizes', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['priceRon', 'sizes', 'updatedAt', 'isActive', 'hiddenColorIds'])
         );
       allow delete: if isValidId(productId) && isAdmin();
     }

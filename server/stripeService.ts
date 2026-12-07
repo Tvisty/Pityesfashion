@@ -92,12 +92,14 @@ export function createStripeClient(): Stripe | null {
  * falling back to the canonical catalog in shopLogic.ts.
  * Uses only the fixed Google Firestore REST API origin to prevent SSRF.
  */
-async function resolveAuthoritativePriceRon(productId: string): Promise<number | null> {
+async function resolveAuthoritativeProductState(
+  productId: string
+): Promise<{ priceRon: number; isActive: boolean } | null> {
   const catalogItem = PRODUCTS.find((p) => p.id === productId);
   if (!catalogItem) return null;
 
   if (!FIREBASE_CONFIG) {
-    return catalogItem.priceRon;
+    return { priceRon: catalogItem.priceRon, isActive: true };
   }
 
   try {
@@ -111,22 +113,28 @@ async function resolveAuthoritativePriceRon(productId: string): Promise<number |
     const res = await fetch(firestoreUrl, { signal: controller.signal });
     clearTimeout(timer);
 
-    if (!res.ok) return catalogItem.priceRon;
+    if (!res.ok) return { priceRon: catalogItem.priceRon, isActive: true };
     const json = (await res.json()) as {
-      fields?: { priceRon?: { integerValue?: string; doubleValue?: number } };
+      fields?: {
+        priceRon?: { integerValue?: string; doubleValue?: number };
+        isActive?: { booleanValue?: boolean };
+      };
     };
+    const isActive = json?.fields?.isActive?.booleanValue !== false;
     const intVal = json?.fields?.priceRon?.integerValue;
     const numVal =
       typeof intVal === 'string'
         ? parseInt(intVal, 10)
         : json?.fields?.priceRon?.doubleValue;
 
-    if (typeof numVal === 'number' && Number.isFinite(numVal) && numVal >= 1 && numVal <= 100000) {
-      return Math.round(numVal);
-    }
-    return catalogItem.priceRon;
+    const priceRon =
+      typeof numVal === 'number' && Number.isFinite(numVal) && numVal >= 1 && numVal <= 100000
+        ? Math.round(numVal)
+        : catalogItem.priceRon;
+
+    return { priceRon, isActive };
   } catch {
-    return catalogItem.priceRon;
+    return { priceRon: catalogItem.priceRon, isActive: true };
   }
 }
 
@@ -202,8 +210,8 @@ async function computeAuthoritativeTotals(itemsRaw: unknown): Promise<{
       };
     }
 
-    const unitPriceRon = await resolveAuthoritativePriceRon(productId);
-    if (unitPriceRon === null) {
+    const productState = await resolveAuthoritativeProductState(productId);
+    if (productState === null) {
       return {
         valid: false,
         error: `Produsul "${productId}" nu există în catalogul PIT YES.`,
@@ -215,7 +223,18 @@ async function computeAuthoritativeTotals(itemsRaw: unknown): Promise<{
     }
 
     const catalogItem = PRODUCTS.find((p) => p.id === productId);
-    subtotalRon += unitPriceRon * quantity;
+    if (!productState.isActive) {
+      return {
+        valid: false,
+        error: `Modelul "${catalogItem?.name || productId}" nu mai este disponibil momentan.`,
+        subtotalRon: 0,
+        shippingRon: 0,
+        totalRon: 0,
+        validatedItems: [],
+      };
+    }
+
+    subtotalRon += productState.priceRon * quantity;
     validatedItems.push({
       productId,
       sizeCode,

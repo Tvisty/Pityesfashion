@@ -21,6 +21,8 @@ import {
   Lock,
   LogOut,
   AlertCircle,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import {
   ProductItem,
@@ -30,6 +32,8 @@ import {
   filterProductsByCategory,
   formatRon,
   getTotalProductStock,
+  getVisibleColorsForProduct,
+  isProductVisibleToCustomers,
 } from '../utils/shopLogic';
 import { GarmentHangerSvg } from './GarmentHangerSvg';
 import {
@@ -52,6 +56,9 @@ interface AdminDashboardProps {
   onSetAllSizesStock: (productId: string, newStock: number) => void;
   onSetSizeAvailability: (productId: string, sizeCode: string, inStock: boolean) => void;
   onSetAllSizesAvailable: (productId: string) => void;
+  onToggleProductActive: (productId: string, isActive: boolean) => void;
+  onSetCategoryProductsActive: (category: GarmentCategory, isActive: boolean) => void;
+  onToggleColorVisibility: (productId: string, colorId: string) => void;
   onUpdateOrderStatus: (orderId: string, status: OrderStatus) => void;
   onDeleteOrder: (orderId: string) => void;
 }
@@ -99,11 +106,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onSetAllSizesStock,
   onSetSizeAvailability,
   onSetAllSizesAvailable,
+  onToggleProductActive,
+  onSetCategoryProductsActive,
+  onToggleColorVisibility,
   onUpdateOrderStatus,
   onDeleteOrder,
 }) => {
   const [activeTab, setActiveTab] = useState<'comenzi' | 'stocuri'>('comenzi');
   const [categoryFilter, setCategoryFilter] = useState<GarmentCategory>('toate');
+  const [visibilityFilter, setVisibilityFilter] = useState<'toate' | 'active' | 'ascunse'>('toate');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [orderStatusFilter, setOrderStatusFilter] = useState<OrderStatus | 'toate'>('toate');
   const [priceInputs, setPriceInputs] = useState<Record<string, string>>({});
@@ -129,6 +140,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       (acc, p) => acc + p.sizes.filter((s) => !s.inStock).length,
       0
     );
+    const activeModelsCount = products.filter((p) => isProductVisibleToCustomers(p)).length;
+    const hiddenModelsCount = products.length - activeModelsCount;
 
     return {
       totalOrders: orders.length,
@@ -136,6 +149,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       totalRevenueRon,
       totalStockPieces,
       outOfStockSizesCount,
+      activeModelsCount,
+      hiddenModelsCount,
     };
   }, [orders, products]);
 
@@ -158,15 +173,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const filteredProducts = useMemo(() => {
     const byCat = filterProductsByCategory(products, categoryFilter);
-    if (!searchQuery.trim()) return byCat;
+    const byVisibility = byCat.filter((p) => {
+      const visible = isProductVisibleToCustomers(p);
+      if (visibilityFilter === 'active') return visible;
+      if (visibilityFilter === 'ascunse') return !visible;
+      return true;
+    });
+    if (!searchQuery.trim()) return byVisibility;
     const q = searchQuery.toLowerCase();
-    return byCat.filter(
+    return byVisibility.filter(
       (p) =>
         p.name.toLowerCase().includes(q) ||
         p.categoryLabel.toLowerCase().includes(q) ||
         p.sizeRangeLabel.toLowerCase().includes(q)
     );
-  }, [products, categoryFilter, searchQuery]);
+  }, [products, categoryFilter, visibilityFilter, searchQuery]);
 
   const handlePriceCommit = (product: ProductItem, rawValue: string) => {
     const parsed = parseInt(rawValue, 10);
@@ -456,7 +477,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               }`}
             >
               <Package className="w-3.5 h-3.5" />
-              <span>Stocuri & Prețuri ({products.length})</span>
+              <span>
+                Modele & Stocuri ({stats.activeModelsCount}/{products.length})
+              </span>
             </button>
           </div>
 
@@ -522,7 +545,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <span className="font-serif text-3xl font-bold text-[#141413] tabular-nums">
                 {stats.totalStockPieces} buc.
               </span>
-              <span className="text-xs text-[#575551]">{products.length} modele pe umerașe</span>
+              <span className="text-xs text-[#575551]">
+                <strong className="text-emerald-800">{stats.activeModelsCount} active</strong>
+                {stats.hiddenModelsCount > 0 ? (
+                  <>
+                    {' · '}
+                    <strong className="text-[#D91C24]">{stats.hiddenModelsCount} ascunse</strong>
+                  </>
+                ) : (
+                  ' · toate vizibile'
+                )}
+              </span>
             </div>
           </div>
 
@@ -786,53 +819,126 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </section>
         )}
 
-        {/* ==================== TAB 2: STOCURI & PREȚURI ==================== */}
+        {/* ==================== TAB 2: MODELE, STOCURI & PREȚURI ==================== */}
         {activeTab === 'stocuri' && (
-          <section className="space-y-6" aria-label="Gestiune Stocuri și Prețuri">
+          <section className="space-y-6" aria-label="Gestiune Modele, Stocuri și Prețuri">
             {/* Category Filter + Search */}
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-[#141413]/10">
-              <div className="flex flex-wrap items-center gap-1.5">
-                {(
-                  [
-                    { id: 'toate', label: `Toate Modelele (${products.length})` },
-                    { id: 'paltoane-femei', label: 'Paltoane / Jachete Femei (7)' },
-                    { id: 'paltoane-barbati', label: 'Paltoane / Jachete Bărbați (4)' },
-                    { id: 'costume-barbati', label: 'Costume Bărbați (5)' },
-                  ] as const
-                ).map((cat) => (
-                  <button
-                    key={cat.id}
-                    type="button"
-                    onClick={() => setCategoryFilter(cat.id)}
-                    className={`px-3.5 py-2 text-xs font-bold rounded-xl transition-colors cursor-pointer whitespace-nowrap ${
-                      categoryFilter === cat.id
-                        ? 'bg-[#141413] text-white'
-                        : 'bg-[#E2DFD7] text-[#575551] hover:text-[#141413]'
-                    }`}
-                  >
-                    {cat.label}
-                  </button>
-                ))}
+            <div className="space-y-3 pb-4 border-b border-[#141413]/10">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      { id: 'toate', label: `Toate Modelele (${products.length})` },
+                      { id: 'paltoane-femei', label: 'Paltoane / Jachete Femei (7)' },
+                      { id: 'paltoane-barbati', label: 'Paltoane / Jachete Bărbați (4)' },
+                      { id: 'costume-barbati', label: 'Costume Bărbați (5)' },
+                    ] as const
+                  ).map((cat) => (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => setCategoryFilter(cat.id)}
+                      className={`px-3.5 py-2 text-xs font-bold rounded-xl transition-colors cursor-pointer whitespace-nowrap ${
+                        categoryFilter === cat.id
+                          ? 'bg-[#141413] text-white'
+                          : 'bg-[#E2DFD7] text-[#575551] hover:text-[#141413]'
+                      }`}
+                    >
+                      {cat.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="relative w-full md:w-80">
+                  <Search className="w-4 h-4 text-[#575551] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="search"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Caută model (ex: Delia, Antonia, Vera, Alex)..."
+                    aria-label="Caută model în stocuri"
+                    className="w-full pl-10 pr-4 py-2.5 text-xs bg-[#F6F4F0] border border-[#141413]/15 rounded-xl focus:outline-none focus:border-[#141413]"
+                  />
+                </div>
               </div>
 
-              <div className="relative w-full md:w-80">
-                <Search className="w-4 h-4 text-[#575551] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="search"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Caută model (ex: Delia, Antonia, Vera, Alex)..."
-                  aria-label="Caută model în stocuri"
-                  className="w-full pl-10 pr-4 py-2.5 text-xs bg-[#F6F4F0] border border-[#141413]/15 rounded-xl focus:outline-none focus:border-[#141413]"
-                />
+              {/* Visibility Filter + Bulk Category Visibility Controls */}
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-[#575551] mr-1">
+                    Vizibilitate:
+                  </span>
+                  {(
+                    [
+                      { id: 'toate', label: `Toate (${products.length})` },
+                      { id: 'active', label: `Active (${stats.activeModelsCount})` },
+                      { id: 'ascunse', label: `Dezactivate (${stats.hiddenModelsCount})` },
+                    ] as const
+                  ).map((v) => (
+                    <button
+                      key={v.id}
+                      type="button"
+                      onClick={() => setVisibilityFilter(v.id)}
+                      className={`px-3 py-1.5 text-xs font-bold rounded-xl transition-colors cursor-pointer whitespace-nowrap ${
+                        visibilityFilter === v.id
+                          ? 'bg-[#141413] text-white'
+                          : 'bg-[#E2DFD7] text-[#575551] hover:text-[#141413]'
+                      }`}
+                    >
+                      {v.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onSetCategoryProductsActive(categoryFilter, true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-xl bg-emerald-100 text-emerald-900 hover:bg-emerald-700 hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    <span>
+                      {categoryFilter === 'toate'
+                        ? 'Activează Toate Modelele'
+                        : 'Activează Categoria'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onSetCategoryProductsActive(categoryFilter, false)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-xl bg-rose-100 text-rose-900 hover:bg-[#D91C24] hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <EyeOff className="w-3.5 h-3.5" />
+                    <span>
+                      {categoryFilter === 'toate'
+                        ? 'Dezactivează Toate Modelele'
+                        : 'Dezactivează Categoria'}
+                    </span>
+                  </button>
+                </div>
               </div>
             </div>
 
             {/* Product Inventory Cards */}
+            {filteredProducts.length === 0 ? (
+              <div className="p-10 rounded-3xl bg-[#F6F4F0] border border-[#141413]/10 text-center space-y-2">
+                <EyeOff className="w-8 h-8 text-[#575551] mx-auto stroke-[1.5]" />
+                <p className="font-serif text-xl font-bold text-[#141413]">
+                  Niciun model nu corespunde filtrului selectat
+                </p>
+                <p className="text-xs text-[#575551]">
+                  Schimbă filtrul de categorie sau vizibilitate pentru a vedea celelalte modele.
+                </p>
+              </div>
+            ) : (
             <div className="space-y-5">
               {filteredProducts.map((product) => {
                 const totalStock = getTotalProductStock(product);
                 const outOfStockCount = product.sizes.filter((s) => !s.inStock).length;
+                const isModelActive = product.isActive !== false;
+                const visibleColors = getVisibleColorsForProduct(product);
+                const isVisibleToClients = isProductVisibleToCustomers(product);
+                const hiddenColorSet = new Set(product.hiddenColorIds ?? []);
                 const currentPriceInput =
                   priceInputs[product.id] !== undefined
                     ? priceInputs[product.id]
@@ -841,12 +947,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 return (
                   <article
                     key={product.id}
-                    className="p-6 rounded-3xl bg-[#F6F4F0] border border-[#141413]/12 shadow-xs space-y-5"
+                    className={`p-6 rounded-3xl border shadow-xs space-y-5 transition-colors ${
+                      isVisibleToClients
+                        ? 'bg-[#F6F4F0] border-[#141413]/12'
+                        : 'bg-[#E9E6DE] border-dashed border-[#141413]/30'
+                    }`}
                   >
-                    {/* Top Row: Thumbnail + Name + Price Editor + Bulk Stock Actions */}
+                    {/* Top Row: Thumbnail + Name + Visibility Switch + Price Editor + Bulk Stock Actions */}
                     <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5 pb-5 border-b border-[#141413]/10">
                       <div className="flex items-center gap-4">
-                        <div className="w-20 h-24 rounded-2xl bg-[#ECEAE3] border border-[#141413]/10 p-1.5 shrink-0 flex items-center justify-center">
+                        <div
+                          className={`w-20 h-24 rounded-2xl bg-[#ECEAE3] border border-[#141413]/10 p-1.5 shrink-0 flex items-center justify-center transition-opacity ${
+                            isVisibleToClients ? '' : 'opacity-45 grayscale'
+                          }`}
+                        >
                           <GarmentHangerSvg
                             style={product.style}
                             color={product.colors[0]}
@@ -856,7 +970,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           />
                         </div>
 
-                        <div className="space-y-1">
+                        <div className="space-y-1.5">
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="text-[11px] font-bold uppercase tracking-wider text-[#D91C24]">
                               {product.categoryLabel}
@@ -864,10 +978,62 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             <span className="text-xs text-[#575551]">
                               · Mărimi {product.sizeRangeLabel}
                             </span>
+                            <span
+                              className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider border ${
+                                isVisibleToClients
+                                  ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                                  : 'bg-[#141413] text-white border-[#141413]'
+                              }`}
+                            >
+                              {isVisibleToClients ? (
+                                <>
+                                  <Eye className="w-3 h-3" />
+                                  <span>Activ · Vizibil Clienților</span>
+                                </>
+                              ) : (
+                                <>
+                                  <EyeOff className="w-3 h-3" />
+                                  <span>
+                                    {!isModelActive
+                                      ? 'Dezactivat · Ascuns de Clienți'
+                                      : 'Ascuns · Toate Culorile Dezactivate'}
+                                  </span>
+                                </>
+                              )}
+                            </span>
                           </div>
-                          <h2 className="font-serif text-2xl sm:text-3xl font-bold text-[#141413]">
-                            {product.name}
-                          </h2>
+                          <div className="flex flex-wrap items-center gap-3">
+                            <h2 className="font-serif text-2xl sm:text-3xl font-bold text-[#141413]">
+                              {product.name}
+                            </h2>
+                            <button
+                              type="button"
+                              onClick={() => onToggleProductActive(product.id, !isModelActive)}
+                              aria-pressed={!isModelActive}
+                              aria-label={
+                                isModelActive
+                                  ? `Dezactivează modelul ${product.name}`
+                                  : `Activează modelul ${product.name}`
+                              }
+                              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold rounded-full transition-colors cursor-pointer whitespace-nowrap ${
+                                isModelActive
+                                  ? 'bg-rose-100 text-rose-900 hover:bg-[#D91C24] hover:text-white'
+                                  : 'bg-emerald-700 text-white hover:bg-emerald-800'
+                              }`}
+                            >
+                              {isModelActive ? (
+                                <>
+                                  <EyeOff className="w-3.5 h-3.5" />
+                                  <span>Dezactivează Model</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Eye className="w-3.5 h-3.5" />
+                                  <span>Activează Model</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
                           <div className="flex flex-wrap items-center gap-3 pt-0.5 text-xs">
                             <span className="font-semibold text-[#141413]">
                               Stoc total: <strong>{totalStock} buc.</strong>
@@ -966,6 +1132,51 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         </div>
                       </div>
                     </div>
+
+                    {/* Per-Color Visibility Controls (for models with multiple colors) */}
+                    {product.colors.length > 1 && (
+                      <div className="pb-4 border-b border-[#141413]/10">
+                        <p className="text-xs font-bold uppercase tracking-wider text-[#575551] mb-2.5">
+                          Culori Vizibile Clienților ({visibleColors.length}/{product.colors.length})
+                        </p>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {product.colors.map((c) => {
+                            const isColorHidden = hiddenColorSet.has(c.id);
+                            return (
+                              <button
+                                key={c.id}
+                                type="button"
+                                onClick={() => onToggleColorVisibility(product.id, c.id)}
+                                aria-pressed={!isColorHidden}
+                                aria-label={
+                                  isColorHidden
+                                    ? `Activează culoarea ${c.name} pentru ${product.name}`
+                                    : `Dezactivează culoarea ${c.name} pentru ${product.name}`
+                                }
+                                className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
+                                  isColorHidden
+                                    ? 'bg-[#E4E1D9] border-dashed border-[#141413]/30 text-[#575551] line-through'
+                                    : 'bg-white border-[#141413]/15 text-[#141413] hover:border-[#141413]'
+                                }`}
+                              >
+                                <span
+                                  className={`w-3.5 h-3.5 rounded-full ring-1 ring-[#141413]/25 shrink-0 ${
+                                    isColorHidden ? 'opacity-40' : ''
+                                  }`}
+                                  style={{ backgroundColor: c.fabricHex }}
+                                />
+                                <span>{c.name}</span>
+                                {isColorHidden ? (
+                                  <EyeOff className="w-3.5 h-3.5 text-[#D91C24]" />
+                                ) : (
+                                  <Eye className="w-3.5 h-3.5 text-emerald-700" />
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
 
                     {/* Per-Size Stock Grid (step by 2) */}
                     <div>
@@ -1075,6 +1286,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 );
               })}
             </div>
+            )}
           </section>
         )}
       </div>

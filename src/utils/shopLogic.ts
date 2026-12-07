@@ -102,6 +102,10 @@ export interface ProductItem {
   colors: ColorVariant[];
   sizes: SizeOption[];
   sizeChart?: ProductSizeChart;
+  /** Whether this model is active and visible to storefront customers (defaults to true). */
+  isActive?: boolean;
+  /** Optional list of deactivated color IDs hidden from storefront customers. */
+  hiddenColorIds?: string[];
 }
 
 export interface CartItem {
@@ -1411,5 +1415,75 @@ export function getTotalProductStock(product: ProductItem): number {
   return product.sizes.reduce((sum, sz) => sum + (sz.stock ?? 0), 0);
 }
 
+export function getVisibleColorsForProduct(product: ProductItem): ColorVariant[] {
+  const hidden = product.hiddenColorIds;
+  if (!hidden || hidden.length === 0) return product.colors;
+  const hiddenSet = new Set(hidden);
+  return product.colors.filter((c) => !hiddenSet.has(c.id));
+}
+
+export function isProductVisibleToCustomers(product: ProductItem): boolean {
+  if (product.isActive === false) return false;
+  return getVisibleColorsForProduct(product).length > 0;
+}
+
+export function getVisibleStorefrontProducts(products: ProductItem[]): ProductItem[] {
+  const visible: ProductItem[] = [];
+  for (const product of products) {
+    if (product.isActive === false) continue;
+    const visibleColors = getVisibleColorsForProduct(product);
+    if (visibleColors.length === 0) continue;
+    visible.push({
+      ...product,
+      colors: visibleColors,
+    });
+  }
+  return visible;
+}
+
+export function setProductActive(
+  products: ProductItem[],
+  productId: string,
+  isActive: boolean
+): ProductItem[] {
+  return products.map((product) =>
+    product.id === productId ? { ...product, isActive } : product
+  );
+}
+
+export function setCategoryProductsActive(
+  products: ProductItem[],
+  category: GarmentCategory,
+  isActive: boolean
+): ProductItem[] {
+  return products.map((product) =>
+    category === 'toate' || product.category === category
+      ? { ...product, isActive }
+      : product
+  );
+}
+
+export function toggleProductColorVisibility(
+  products: ProductItem[],
+  productId: string,
+  colorId: string
+): ProductItem[] {
+  return products.map((product) => {
+    if (product.id !== productId) return product;
+    if (!product.colors.some((c) => c.id === colorId)) return product;
+    const currentHidden = new Set(product.hiddenColorIds ?? []);
+    if (currentHidden.has(colorId)) {
+      currentHidden.delete(colorId);
+    } else {
+      currentHidden.add(colorId);
+    }
+    return {
+      ...product,
+      hiddenColorIds: Array.from(currentHidden),
+    };
+  });
+}
+
 export const INITIAL_ORDERS: OrderRecord[] = [];
+
 

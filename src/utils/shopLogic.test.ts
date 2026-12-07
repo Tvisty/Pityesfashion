@@ -13,6 +13,11 @@ import {
   updateProductPrice,
   updateProductSizeStock,
   applyOrderToStock,
+  setProductActive,
+  setCategoryProductsActive,
+  toggleProductColorVisibility,
+  getVisibleStorefrontProducts,
+  isProductVisibleToCustomers,
   INITIAL_ORDERS,
 } from './shopLogic';
 
@@ -135,4 +140,46 @@ test('admin price and size stock updates work accurately', () => {
   assert.equal(afterOrderSize38.stock, 2);
   assert.equal(afterOrderSize38.inStock, true);
 });
+
+test('admin model, category, and color visibility hides deactivated items from storefront clients', () => {
+  // 1. Deactivating a single model removes it from customer storefront list
+  let list = setProductActive(PRODUCTS, 'palton-femei-delia', false);
+  let visible = getVisibleStorefrontProducts(list);
+  assert.equal(visible.length, PRODUCTS.length - 1);
+  assert.equal(visible.some((p) => p.id === 'palton-femei-delia'), false);
+
+  // Reactivating restores it
+  list = setProductActive(list, 'palton-femei-delia', true);
+  visible = getVisibleStorefrontProducts(list);
+  assert.equal(visible.length, PRODUCTS.length);
+
+  // 2. Deactivating an entire category hides all models in that category
+  list = setCategoryProductsActive(list, 'costume-barbati', false);
+  visible = getVisibleStorefrontProducts(list);
+  assert.equal(filterProductsByCategory(visible, 'costume-barbati').length, 0);
+  assert.equal(visible.length, PRODUCTS.length - 5);
+
+  // Reactivating category restores all 5 models
+  list = setCategoryProductsActive(list, 'costume-barbati', true);
+  assert.equal(getVisibleStorefrontProducts(list).length, PRODUCTS.length);
+
+  // 3. Hiding a single color removes only that color from customer view
+  list = toggleProductColorVisibility(list, 'palton-femei-vera', 'vera-bordo');
+  const visibleVera = getVisibleStorefrontProducts(list).find((p) => p.id === 'palton-femei-vera')!;
+  assert.equal(visibleVera.colors.some((c) => c.id === 'vera-bordo'), false);
+  assert.equal(visibleVera.colors.length, 4);
+
+  // 4. Hiding all colors of a model also hides the model from storefront customers
+  const delia = list.find((p) => p.id === 'palton-femei-delia')!;
+  for (const color of delia.colors) {
+    list = toggleProductColorVisibility(list, 'palton-femei-delia', color.id);
+  }
+  const hiddenDelia = list.find((p) => p.id === 'palton-femei-delia')!;
+  assert.equal(isProductVisibleToCustomers(hiddenDelia), false);
+  assert.equal(
+    getVisibleStorefrontProducts(list).some((p) => p.id === 'palton-femei-delia'),
+    false
+  );
+});
+
 
