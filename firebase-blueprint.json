@@ -13,8 +13,8 @@
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
         "priceRon": {
-          "type": "integer",
-          "description": "Retail price of the garment in RON."
+          "type": "number",
+          "description": "Retail price of the garment in RON (supports up to 2 decimal places, TVA included)."
         },
         "sizes": {
           "type": "array",
@@ -71,16 +71,16 @@
           "description": "Ordered garment line items with size, color, quantity, and price."
         },
         "subtotalRon": {
-          "type": "integer",
-          "description": "Order subtotal in RON before shipping."
+          "type": "number",
+          "description": "Order subtotal in RON before shipping (up to 2 decimal places)."
         },
         "shippingRon": {
-          "type": "integer",
-          "description": "Shipping fee in RON."
+          "type": "number",
+          "description": "Shipping fee in RON (up to 2 decimal places)."
         },
         "totalRon": {
-          "type": "integer",
-          "description": "Final order total in RON."
+          "type": "number",
+          "description": "Final order total in RON (up to 2 decimal places)."
         },
         "paymentStatus": {
           "type": "string",

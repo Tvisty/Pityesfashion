@@ -21,14 +21,17 @@ import {
   onSnapshot,
   getDocFromServer,
   getDocs,
+  runTransaction,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 import {
   ProductItem,
   SizeOption,
   OrderRecord,
+  OrderItemRecord,
   OrderStatus,
   PRODUCTS,
+  roundRon,
 } from './utils/shopLogic';
 
 export const PRIMARY_SUPERADMIN_EMAIL = 'gleczfalvi@gmail.com';
@@ -149,14 +152,14 @@ export function sanitizeProductPayload(product: ProductItem): ProductInventoryDo
 
   return {
     id: String(product.id).slice(0, 64),
-    priceRon: Math.max(1, Math.min(100000, Math.round(Number(product.priceRon) || 1))),
+    priceRon: Math.max(1, Math.min(100000, roundRon(Number(product.priceRon) || 1))),
     sizes: product.sizes.slice(0, 20).map((sz) => {
       const safeStock = Math.max(0, Math.round(Number(sz.stock) || 0));
       return {
         code: String(sz.code).slice(0, 12),
         label: String(sz.label).slice(0, 12),
         stock: safeStock,
-        inStock: safeStock > 0 ? true : Boolean(sz.inStock),
+        inStock: safeStock > 0,
       };
     }),
     updatedAt: new Date().toISOString().slice(0, 64),
@@ -166,9 +169,9 @@ export function sanitizeProductPayload(product: ProductItem): ProductInventoryDo
 }
 
 export function sanitizeOrderPayload(order: OrderRecord): OrderRecord {
-  const subtotalRon = Math.max(0, Math.min(500000, Math.round(Number(order.subtotalRon) || 0)));
-  const shippingRon = Math.max(0, Math.min(1000, Math.round(Number(order.shippingRon) || 0)));
-  const totalRon = subtotalRon + shippingRon;
+  const subtotalRon = Math.max(0, Math.min(500000, roundRon(Number(order.subtotalRon) || 0)));
+  const shippingRon = Math.max(0, Math.min(1000, roundRon(Number(order.shippingRon) || 0)));
+  const totalRon = roundRon(subtotalRon + shippingRon);
 
   return {
     id: String(order.id)
@@ -192,7 +195,7 @@ export function sanitizeOrderPayload(order: OrderRecord): OrderRecord {
       sizeCode: String(item.sizeCode).slice(0, 12),
       sizeLabel: String(item.sizeLabel).slice(0, 12),
       quantity: Math.max(1, Math.round(Number(item.quantity) || 1)),
-      priceRon: Math.max(0, Math.round(Number(item.priceRon) || 0)),
+      priceRon: Math.max(0, roundRon(Number(item.priceRon) || 0)),
       ...(item.colorName ? { colorName: String(item.colorName).slice(0, 40) } : {}),
       ...(item.colorHex ? { colorHex: String(item.colorHex).slice(0, 20) } : {}),
     })),
@@ -217,6 +220,122 @@ export async function saveProductInventoryToDb(product: ProductItem): Promise<vo
     await setDoc(doc(db, 'products', payload.id), payload);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+function groupOrderQuantitiesByProduct(
+  items: OrderItemRecord[]
+): Map<string, Map<string, { qty: number; name: string; sizeLabel: string }>> {
+  const grouped = new Map<string, Map<string, { qty: number; name: string; sizeLabel: string }>>();
+  for (const item of items) {
+    if (!item.productId || !item.sizeCode || item.quantity <= 0) continue;
+    let sizeMap = grouped.get(item.productId);
+    if (!sizeMap) {
+      sizeMap = new Map();
+      grouped.set(item.productId, sizeMap);
+    }
+    const existing = sizeMap.get(item.sizeCode);
+    if (existing) {
+      existing.qty += item.quantity;
+    } else {
+      sizeMap.set(item.sizeCode, {
+        qty: item.quantity,
+        name: item.name,
+        sizeLabel: item.sizeLabel || item.sizeCode,
+      });
+    }
+  }
+  return grouped;
+}
+
+/**
+ * Verifies against live Firestore inventory that every ordered product/size
+ * is active and has enough stock (> 0 and >= ordered quantity) before placing an order.
+ */
+export async function verifyOrderStockInDb(
+  items: OrderItemRecord[]
+): Promise<{ valid: boolean; error?: string }> {
+  const grouped = groupOrderQuantitiesByProduct(items);
+  for (const [productId, sizeMap] of grouped.entries()) {
+    const path = `products/${productId}`;
+    try {
+      const snap = await getDoc(doc(db, 'products', productId));
+      if (!snap.exists()) {
+        return {
+          valid: false,
+          error: 'Unul dintre produsele din coș nu mai este disponibil în stoc.',
+        };
+      }
+      const data = snap.data() as ProductInventoryDoc;
+      if (data.isActive === false) {
+        const firstEntry = sizeMap.values().next().value;
+        return {
+          valid: false,
+          error: `Modelul ${firstEntry?.name || productId} nu mai este disponibil momentan.`,
+        };
+      }
+      for (const [sizeCode, req] of sizeMap.entries()) {
+        const sz = Array.isArray(data.sizes)
+          ? data.sizes.find((s) => s.code === sizeCode)
+          : undefined;
+        const available = sz && typeof sz.stock === 'number' ? Math.max(0, Math.round(sz.stock)) : 0;
+        if (available <= 0) {
+          return {
+            valid: false,
+            error: `Modelul ${req.name} (mărimea ${req.sizeLabel}) are stoc epuizat și nu poate fi comandat.`,
+          };
+        }
+        if (req.qty > available) {
+          return {
+            valid: false,
+            error: `Stoc insuficient pentru ${req.name} (mărimea ${req.sizeLabel}): mai sunt disponibile doar ${available} buc.`,
+          };
+        }
+      }
+    } catch (error) {
+      console.error('verifyOrderStockInDb error:', error, path);
+    }
+  }
+  return { valid: true };
+}
+
+/**
+ * Atomically decrements live Firestore stock for all ordered items using Firestore transactions.
+ * Automatically flips `inStock` to `false` when remaining stock reaches 0.
+ */
+export async function decrementOrderStockInDb(items: OrderItemRecord[]): Promise<void> {
+  const grouped = groupOrderQuantitiesByProduct(items);
+  for (const [productId, sizeMap] of grouped.entries()) {
+    const productRef = doc(db, 'products', productId);
+    const path = `products/${productId}`;
+    try {
+      await runTransaction(db, async (tx) => {
+        const snap = await tx.get(productRef);
+        if (!snap.exists()) return;
+        const data = snap.data() as ProductInventoryDoc;
+        const currentSizes = Array.isArray(data.sizes) ? data.sizes : [];
+        if (currentSizes.length === 0) return;
+
+        const updatedSizes: SizeOption[] = currentSizes.slice(0, 20).map((sz) => {
+          const safeCurrent = Math.max(0, Math.round(Number(sz.stock) || 0));
+          const ordered = sizeMap.get(sz.code);
+          const nextStock = ordered ? Math.max(0, safeCurrent - ordered.qty) : safeCurrent;
+          return {
+            code: String(sz.code).slice(0, 12),
+            label: String(sz.label || sz.code).slice(0, 12),
+            stock: nextStock,
+            inStock: nextStock > 0,
+          };
+        });
+
+        tx.update(productRef, {
+          sizes: updatedSizes,
+          updatedAt: new Date().toISOString().slice(0, 64),
+        });
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    }
   }
 }
 

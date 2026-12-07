@@ -42,7 +42,7 @@ service cloud.firestore {
         data.id.size() >= 1 &&
         data.id.size() <= 64 &&
         data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
-        data.priceRon is int &&
+        data.priceRon is number &&
         data.priceRon >= 1 &&
         data.priceRon <= 100000 &&
         data.sizes is list &&
@@ -110,16 +110,17 @@ service cloud.firestore {
         data.items.size() >= 1 &&
         data.items.size() <= 30 &&
         data.items[0] is map &&
-        data.subtotalRon is int &&
+        data.subtotalRon is number &&
         data.subtotalRon >= 0 &&
         data.subtotalRon <= 500000 &&
-        data.shippingRon is int &&
+        data.shippingRon is number &&
         data.shippingRon >= 0 &&
         data.shippingRon <= 1000 &&
-        data.totalRon is int &&
+        data.totalRon is number &&
         data.totalRon >= 0 &&
         data.totalRon <= 501000 &&
-        data.totalRon == data.subtotalRon + data.shippingRon &&
+        data.totalRon >= data.subtotalRon + data.shippingRon - 0.01 &&
+        data.totalRon <= data.subtotalRon + data.shippingRon + 0.01 &&
         (!('paymentStatus' in data) || (data.paymentStatus is string && (data.paymentStatus == 'platita' || data.paymentStatus == 'in_asteptare' || data.paymentStatus == 'ramburs'))) &&
         (!('stripePaymentIntentId' in data) || (data.stripePaymentIntentId is string && data.stripePaymentIntentId.size() >= 3 && data.stripePaymentIntentId.size() <= 120 && data.stripePaymentIntentId.matches('^pi_[a-zA-Z0-9_]+$')));
     }

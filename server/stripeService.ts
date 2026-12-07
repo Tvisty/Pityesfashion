@@ -94,12 +94,16 @@ export function createStripeClient(): Stripe | null {
  */
 async function resolveAuthoritativeProductState(
   productId: string
-): Promise<{ priceRon: number; isActive: boolean } | null> {
+): Promise<{
+  priceRon: number;
+  isActive: boolean;
+  sizeStockByCode: Record<string, number> | null;
+} | null> {
   const catalogItem = PRODUCTS.find((p) => p.id === productId);
   if (!catalogItem) return null;
 
   if (!FIREBASE_CONFIG) {
-    return { priceRon: catalogItem.priceRon, isActive: true };
+    return { priceRon: catalogItem.priceRon, isActive: true, sizeStockByCode: null };
   }
 
   try {
@@ -113,11 +117,23 @@ async function resolveAuthoritativeProductState(
     const res = await fetch(firestoreUrl, { signal: controller.signal });
     clearTimeout(timer);
 
-    if (!res.ok) return { priceRon: catalogItem.priceRon, isActive: true };
+    if (!res.ok) return { priceRon: catalogItem.priceRon, isActive: true, sizeStockByCode: null };
     const json = (await res.json()) as {
       fields?: {
         priceRon?: { integerValue?: string; doubleValue?: number };
         isActive?: { booleanValue?: boolean };
+        sizes?: {
+          arrayValue?: {
+            values?: Array<{
+              mapValue?: {
+                fields?: {
+                  code?: { stringValue?: string };
+                  stock?: { integerValue?: string; doubleValue?: number };
+                };
+              };
+            }>;
+          };
+        };
       };
     };
     const isActive = json?.fields?.isActive?.booleanValue !== false;
@@ -129,12 +145,32 @@ async function resolveAuthoritativeProductState(
 
     const priceRon =
       typeof numVal === 'number' && Number.isFinite(numVal) && numVal >= 1 && numVal <= 100000
-        ? Math.round(numVal)
+        ? Math.round(numVal * 100) / 100
         : catalogItem.priceRon;
 
-    return { priceRon, isActive };
+    const rawSizes = json?.fields?.sizes?.arrayValue?.values;
+    let sizeStockByCode: Record<string, number> | null = null;
+    if (Array.isArray(rawSizes) && rawSizes.length > 0) {
+      sizeStockByCode = {};
+      for (const entry of rawSizes) {
+        const code = entry?.mapValue?.fields?.code?.stringValue;
+        const stockInt = entry?.mapValue?.fields?.stock?.integerValue;
+        const stockNum =
+          typeof stockInt === 'string'
+            ? parseInt(stockInt, 10)
+            : entry?.mapValue?.fields?.stock?.doubleValue;
+        if (code) {
+          sizeStockByCode[code] =
+            typeof stockNum === 'number' && Number.isFinite(stockNum)
+              ? Math.max(0, Math.round(stockNum))
+              : 0;
+        }
+      }
+    }
+
+    return { priceRon, isActive, sizeStockByCode };
   } catch {
-    return { priceRon: catalogItem.priceRon, isActive: true };
+    return { priceRon: catalogItem.priceRon, isActive: true, sizeStockByCode: null };
   }
 }
 
@@ -159,6 +195,11 @@ async function computeAuthoritativeTotals(itemsRaw: unknown): Promise<{
 
   let subtotalRon = 0;
   const validatedItems: CartLineInput[] = [];
+  const cumulativeBySize = new Map<string, number>();
+  const productStateCache = new Map<
+    string,
+    { priceRon: number; isActive: boolean; sizeStockByCode: Record<string, number> | null } | null
+  >();
 
   for (const rawItem of itemsRaw) {
     if (!rawItem || typeof rawItem !== 'object') {
@@ -210,7 +251,11 @@ async function computeAuthoritativeTotals(itemsRaw: unknown): Promise<{
       };
     }
 
-    const productState = await resolveAuthoritativeProductState(productId);
+    let productState = productStateCache.get(productId);
+    if (productState === undefined) {
+      productState = await resolveAuthoritativeProductState(productId);
+      productStateCache.set(productId, productState);
+    }
     if (productState === null) {
       return {
         valid: false,
@@ -234,7 +279,35 @@ async function computeAuthoritativeTotals(itemsRaw: unknown): Promise<{
       };
     }
 
-    subtotalRon += productState.priceRon * quantity;
+    if (productState.sizeStockByCode) {
+      const available = productState.sizeStockByCode[sizeCode] ?? 0;
+      const sizeKey = `${productId}::${sizeCode}`;
+      const nextCumulative = (cumulativeBySize.get(sizeKey) ?? 0) + quantity;
+      cumulativeBySize.set(sizeKey, nextCumulative);
+
+      if (available <= 0) {
+        return {
+          valid: false,
+          error: `Modelul "${catalogItem?.name || productId}" (mărimea ${sizeCode}) are stoc epuizat și nu poate fi comandat.`,
+          subtotalRon: 0,
+          shippingRon: 0,
+          totalRon: 0,
+          validatedItems: [],
+        };
+      }
+      if (nextCumulative > available) {
+        return {
+          valid: false,
+          error: `Stoc insuficient pentru "${catalogItem?.name || productId}" (mărimea ${sizeCode}): mai sunt disponibile doar ${available} buc.`,
+          subtotalRon: 0,
+          shippingRon: 0,
+          totalRon: 0,
+          validatedItems: [],
+        };
+      }
+    }
+
+    subtotalRon = Math.round((subtotalRon + productState.priceRon * quantity) * 100) / 100;
     validatedItems.push({
       productId,
       sizeCode,
@@ -246,7 +319,7 @@ async function computeAuthoritativeTotals(itemsRaw: unknown): Promise<{
 
   const shippingRon =
     subtotalRon >= FREE_SHIPPING_THRESHOLD_RON ? 0 : STANDARD_SHIPPING_RON;
-  const totalRon = subtotalRon + shippingRon;
+  const totalRon = Math.round((subtotalRon + shippingRon) * 100) / 100;
 
   return {
     valid: true,
@@ -413,7 +486,7 @@ export async function handleVerifyPayment(bodyRaw: unknown): Promise<ApiResult> 
         status: paymentIntent.status,
         paymentIntentId: paymentIntent.id,
         orderId: paymentIntent.metadata?.orderId || null,
-        amountRon: Math.round(paymentIntent.amount / 100),
+        amountRon: Math.round(paymentIntent.amount) / 100,
         currency: paymentIntent.currency,
       },
     };

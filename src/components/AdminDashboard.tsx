@@ -34,6 +34,8 @@ import {
   getTotalProductStock,
   getVisibleColorsForProduct,
   isProductVisibleToCustomers,
+  isSizeOrderable,
+  parsePriceInput,
 } from '../utils/shopLogic';
 import { GarmentHangerSvg } from './GarmentHangerSvg';
 import {
@@ -190,8 +192,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   }, [products, categoryFilter, visibilityFilter, searchQuery]);
 
   const handlePriceCommit = (product: ProductItem, rawValue: string) => {
-    const parsed = parseInt(rawValue, 10);
-    if (!Number.isNaN(parsed) && parsed > 0) {
+    const parsed = parsePriceInput(rawValue);
+    if (!Number.isNaN(parsed) && parsed >= 1) {
       onUpdatePrice(product.id, parsed);
       setSavedNoticeId(product.id);
       setTimeout(() => {
@@ -533,7 +535,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <span className="font-serif text-3xl font-bold text-[#141413] tabular-nums">
                 {formatRon(stats.totalRevenueRon)}
               </span>
-              <span className="text-xs text-emerald-800 font-semibold">Livrare Sartorială</span>
+              <span className="text-xs text-emerald-800 font-semibold">Husă de Protecție Gratuită</span>
             </div>
           </div>
 
@@ -796,8 +798,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               Transport:{' '}
                               <strong>
                                 {order.shippingRon === 0
-                                  ? 'GRATUIT (Husă Sartorială)'
-                                  : formatRon(order.shippingRon)}
+                                  ? 'GRATUIT (Husă de Protecție inclusă)'
+                                  : `${formatRon(order.shippingRon)} (Husă de Protecție gratuită)`}
                               </strong>
                             </span>
                             <div className="flex items-baseline gap-2">
@@ -934,7 +936,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <div className="space-y-5">
               {filteredProducts.map((product) => {
                 const totalStock = getTotalProductStock(product);
-                const outOfStockCount = product.sizes.filter((s) => !s.inStock).length;
+                const outOfStockCount = product.sizes.filter((s) => !isSizeOrderable(s)).length;
                 const isModelActive = product.isActive !== false;
                 const visibleColors = getVisibleColorsForProduct(product);
                 const isVisibleToClients = isProductVisibleToCustomers(product);
@@ -1061,27 +1063,28 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               htmlFor={`price-input-${product.id}`}
                               className="block text-[10px] font-bold uppercase tracking-wider text-[#575551]"
                             >
-                              Preț Model (RON)
+                              Preț Model (RON, TVA inclus)
                             </label>
                             <div className="mt-1 flex items-center gap-2">
                               <input
                                 id={`price-input-${product.id}`}
-                                type="number"
-                                min={1}
-                                step={10}
+                                type="text"
+                                inputMode="decimal"
+                                placeholder="ex: 699,99"
                                 value={currentPriceInput}
-                                onChange={(e) =>
+                                onChange={(e) => {
+                                  const cleaned = e.target.value.replace(/[^0-9.,]/g, '');
                                   setPriceInputs((prev) => ({
                                     ...prev,
-                                    [product.id]: e.target.value,
-                                  }))
-                                }
+                                    [product.id]: cleaned,
+                                  }));
+                                }}
                                 onKeyDown={(e) => {
                                   if (e.key === 'Enter') {
                                     handlePriceCommit(product, currentPriceInput);
                                   }
                                 }}
-                                className="w-28 px-3 py-1.5 text-sm font-bold bg-white border border-[#141413]/20 rounded-xl text-[#141413] tabular-nums focus:outline-none focus:border-[#141413]"
+                                className="w-32 px-3 py-1.5 text-sm font-bold bg-white border border-[#141413]/20 rounded-xl text-[#141413] tabular-nums focus:outline-none focus:border-[#141413]"
                               />
                               <button
                                 type="button"
@@ -1102,10 +1105,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           <div className="flex flex-wrap items-center gap-1.5">
                             <button
                               type="button"
-                              onClick={() => onSetAllSizesAvailable(product.id)}
+                              onClick={() => onSetAllSizesStock(product.id, 1)}
                               className="px-3 py-1.5 text-xs font-bold rounded-xl bg-emerald-100 text-emerald-900 hover:bg-emerald-700 hover:text-white transition-colors cursor-pointer whitespace-nowrap"
                             >
-                              Disponibil (0)
+                              1 buc. / mărime
                             </button>
                             <button
                               type="button"
@@ -1186,7 +1189,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-9 gap-2.5">
                         {product.sizes.map((sz) => {
                           const stockCount = sz.stock ?? 0;
-                          const isOut = !sz.inStock;
+                          const isOut = !isSizeOrderable(sz);
 
                           return (
                             <div
@@ -1272,9 +1275,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 >
                                   {isOut
                                     ? 'Stoc Epuizat'
-                                    : stockCount > 0
-                                    ? `${stockCount} în stoc`
-                                    : 'Disponibil'}
+                                    : `${stockCount} în stoc`}
                                 </button>
                               </div>
                             </div>

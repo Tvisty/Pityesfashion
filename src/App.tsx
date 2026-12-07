@@ -28,6 +28,10 @@ import {
   setProductActive,
   setCategoryProductsActive,
   toggleProductColorVisibility,
+  isSizeOrderable,
+  getTotalProductStock,
+  reconcileCartWithProducts,
+  roundRon,
 } from './utils/shopLogic';
 import { GarmentHangerSvg } from './components/GarmentHangerSvg';
 import { ProductFocusModal } from './components/ProductFocusModal';
@@ -46,6 +50,7 @@ import {
   subscribeToOrders,
   subscribeToSuperadmins,
   saveProductInventoryToDb,
+  decrementOrderStockInDb,
   saveOrderToDb,
   updateOrderStatusInDb,
   deleteOrderFromDb,
@@ -75,13 +80,14 @@ function loadInitialProducts(): ProductItem[] {
         sizes: defaultProd.sizes.map((defaultSz) => {
           const savedSz = savedProd.sizes?.find((s) => s.code === defaultSz.code);
           if (!savedSz) return defaultSz;
-          const stock = typeof savedSz.stock === 'number' ? savedSz.stock : defaultSz.stock;
-          const inStock =
-            typeof savedSz.inStock === 'boolean' ? savedSz.inStock : defaultSz.inStock;
+          const stock =
+            typeof savedSz.stock === 'number'
+              ? Math.max(0, Math.round(savedSz.stock))
+              : defaultSz.stock;
           return {
             ...defaultSz,
             stock,
-            inStock: stock > 0 ? true : inStock,
+            inStock: stock > 0,
           };
         }),
       };
@@ -168,8 +174,9 @@ export default function App() {
 
     const unsubProducts = subscribeToProductsInventory((inventoryById) => {
       if (Object.keys(inventoryById).length === 0) return;
-      setProducts((prevProducts) =>
-        prevProducts.map((prod) => {
+      let mergedProductsSnapshot: ProductItem[] | null = null;
+      setProducts((prevProducts) => {
+        const nextProducts = prevProducts.map((prod) => {
           const remote = inventoryById[prod.id];
           if (!remote) return prod;
           return {
@@ -182,40 +189,25 @@ export default function App() {
             sizes: prod.sizes.map((sz) => {
               const remoteSz = remote.sizes?.find((s) => s.code === sz.code);
               if (!remoteSz) return sz;
-              const stock = typeof remoteSz.stock === 'number' ? remoteSz.stock : sz.stock;
-              const inStock =
-                typeof remoteSz.inStock === 'boolean' ? remoteSz.inStock : sz.inStock;
+              const stock =
+                typeof remoteSz.stock === 'number'
+                  ? Math.max(0, Math.round(remoteSz.stock))
+                  : sz.stock;
               return {
                 ...sz,
                 stock,
-                inStock: stock > 0 ? true : inStock,
+                inStock: stock > 0,
               };
             }),
           };
-        })
-      );
-      setCart((prevCart) =>
-        prevCart
-          .filter((item) => {
-            const remote = inventoryById[item.productId];
-            if (!remote) return true;
-            if (remote.isActive === false) return false;
-            if (
-              Array.isArray(remote.hiddenColorIds) &&
-              remote.hiddenColorIds.includes(item.color.id)
-            ) {
-              return false;
-            }
-            return true;
-          })
-          .map((item) => {
-            const remote = inventoryById[item.productId];
-            if (!remote || typeof remote.priceRon !== 'number') return item;
-            return item.priceRon === remote.priceRon
-              ? item
-              : { ...item, priceRon: remote.priceRon };
-          })
-      );
+        });
+        mergedProductsSnapshot = nextProducts;
+        return nextProducts;
+      });
+      if (mergedProductsSnapshot) {
+        const latestProducts = mergedProductsSnapshot;
+        setCart((prevCart) => reconcileCartWithProducts(prevCart, latestProducts));
+      }
     });
 
     const unsubOrders = subscribeToOrders((remoteOrders) => {
@@ -391,12 +383,14 @@ export default function App() {
   };
 
   const handleAddToCart = (product: ProductItem, color: ColorVariant, size: SizeOption) => {
-    setCart((prev) => addToCartList(prev, product, color, size, 1));
+    const liveSize = product.sizes.find((s) => s.code === size.code) ?? size;
+    if (!isSizeOrderable(liveSize)) return;
+    setCart((prev) => addToCartList(prev, product, color, liveSize, 1));
     setIsCartOpen(true);
   };
 
   const handleUpdateCartQty = (key: string, delta: number) => {
-    setCart((prev) => updateCartQuantity(prev, key, delta));
+    setCart((prev) => updateCartQuantity(prev, key, delta, products));
   };
 
   const handleRemoveCartItem = (key: string) => {
@@ -411,15 +405,11 @@ export default function App() {
     setOrders((prev) => [newOrder, ...prev]);
     void saveOrderToDb(newOrder);
 
-    const updatedProducts = applyOrderToStock(products, newOrder.items);
-    setProducts(updatedProducts);
+    // Update local React state functionally (never stale even after Stripe 3DS redirects)
+    setProducts((prev) => applyOrderToStock(prev, newOrder.items));
 
-    const affectedProductIds = new Set(newOrder.items.map((item) => item.productId));
-    for (const prod of updatedProducts) {
-      if (affectedProductIds.has(prod.id)) {
-        void saveProductInventoryToDb(prod);
-      }
-    }
+    // Atomically decrement live Firestore stock via transactions
+    void decrementOrderStockInDb(newOrder.items);
   };
 
   const handleAdminUpdatePrice = (productId: string, newPriceRon: number) => {
@@ -429,9 +419,10 @@ export default function App() {
     if (target) {
       void saveProductInventoryToDb(target);
     }
+    const safePrice = Math.max(1, Math.min(100000, roundRon(newPriceRon)));
     setCart((prev) =>
       prev.map((item) =>
-        item.productId === productId ? { ...item, priceRon: Math.max(1, Math.round(newPriceRon)) } : item
+        item.productId === productId ? { ...item, priceRon: safePrice } : item
       )
     );
   };
@@ -951,10 +942,17 @@ export default function App() {
                     <div className="pt-2.5 sm:pt-3 border-t border-[#141413]/12 flex flex-col gap-1">
                       <div className="flex items-center justify-between text-[10px] sm:text-xs text-[#575551] gap-1">
                         <span className="font-mono tabular-nums truncate">
-                          Mărimi {product.sizeRangeLabel}
+                          {getTotalProductStock(product) === 0 ? (
+                            <span className="text-[#D91C24] font-semibold">Stoc epuizat</span>
+                          ) : (
+                            `Mărimi ${product.sizeRangeLabel}`
+                          )}
                         </span>
-                        <span className="font-mono font-semibold text-[#141413] tabular-nums shrink-0">
-                          {formatRon(product.priceRon)}
+                        <span className="font-mono font-semibold text-[#141413] tabular-nums shrink-0 text-right">
+                          {formatRon(product.priceRon)}{' '}
+                          <span className="font-sans font-normal text-[9px] sm:text-[10px] text-[#575551]">
+                            (TVA inclus)
+                          </span>
                         </span>
                       </div>
 
@@ -1247,6 +1245,7 @@ export default function App() {
             product={focusedProduct}
             totalCount={visibleProducts.length}
             initialColor={focusedColor}
+            cartItems={cart}
             onClose={() => setFocusedProductId(null)}
             onNavigate={handleNavigateFocused}
             onAddToCart={handleAddToCart}
@@ -1259,6 +1258,7 @@ export default function App() {
         isOpen={isCartOpen}
         onClose={() => setIsCartOpen(false)}
         items={cart}
+        products={products}
         onUpdateQty={handleUpdateCartQty}
         onRemoveItem={handleRemoveCartItem}
         onClearCart={handleClearCart}

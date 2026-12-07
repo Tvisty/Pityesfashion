@@ -145,13 +145,14 @@ export const STANDARD_SHIPPING_RON = 35;
  * Generates European sizes stepping by 2 (e.g., 38, 40, 42 ... 56) without fake mockup stock
  */
 export function generateSizeRange(min: number, max: number, defaultStock = 0): SizeOption[] {
+  const safeDefault = Math.max(0, Math.round(Number(defaultStock) || 0));
   const sizes: SizeOption[] = [];
   for (let s = min; s <= max; s += 2) {
     sizes.push({
       code: String(s),
       label: String(s),
-      inStock: true,
-      stock: defaultStock,
+      inStock: safeDefault > 0,
+      stock: safeDefault,
     });
   }
   return sizes;
@@ -1197,6 +1198,35 @@ export function buildCartItemKey(productId: string, colorId: string, sizeCode: s
   return `${productId}__${colorId}__${sizeCode}`;
 }
 
+export function isSizeOrderable(size: SizeOption | null | undefined): boolean {
+  if (!size) return false;
+  return (size.stock ?? 0) > 0 && size.inStock !== false;
+}
+
+export function getAvailableStockForSize(
+  products: ProductItem[],
+  productId: string,
+  sizeCode: string
+): number {
+  const product = products.find((p) => p.id === productId);
+  if (!product || product.isActive === false) return 0;
+  const size = product.sizes.find((s) => s.code === sizeCode);
+  if (!isSizeOrderable(size)) return 0;
+  return Math.max(0, Math.round(size!.stock));
+}
+
+export function getCartQuantityForProductSize(
+  cart: CartItem[],
+  productId: string,
+  sizeCode: string
+): number {
+  return cart.reduce(
+    (sum, item) =>
+      item.productId === productId && item.sizeCode === sizeCode ? sum + item.quantity : sum,
+    0
+  );
+}
+
 export function addToCartList(
   cart: CartItem[],
   product: ProductItem,
@@ -1204,11 +1234,21 @@ export function addToCartList(
   size: SizeOption,
   qty = 1
 ): CartItem[] {
-  const key = buildCartItemKey(product.id, color.id, size.code);
+  if (product.isActive === false || qty <= 0) return cart;
+  const liveSize = product.sizes.find((s) => s.code === size.code) ?? size;
+  if (!isSizeOrderable(liveSize)) return cart;
+
+  const availableStock = Math.max(0, Math.round(liveSize.stock));
+  const alreadyInCart = getCartQuantityForProductSize(cart, product.id, liveSize.code);
+  const remainingCanAdd = Math.max(0, availableStock - alreadyInCart);
+  if (remainingCanAdd <= 0) return cart;
+
+  const addQty = Math.min(Math.max(1, Math.round(qty)), remainingCanAdd);
+  const key = buildCartItemKey(product.id, color.id, liveSize.code);
   const existingIndex = cart.findIndex((item) => item.key === key);
   if (existingIndex > -1) {
     return cart.map((item, i) =>
-      i === existingIndex ? { ...item, quantity: item.quantity + qty } : item
+      i === existingIndex ? { ...item, quantity: item.quantity + addQty } : item
     );
   }
   return [
@@ -1223,21 +1263,132 @@ export function addToCartList(
       style: product.style,
       priceRon: product.priceRon,
       color,
-      sizeCode: size.code,
-      sizeLabel: size.label,
-      quantity: qty,
+      sizeCode: liveSize.code,
+      sizeLabel: liveSize.label,
+      quantity: addQty,
     },
   ];
 }
 
-export function updateCartQuantity(cart: CartItem[], key: string, delta: number): CartItem[] {
+export function updateCartQuantity(
+  cart: CartItem[],
+  key: string,
+  delta: number,
+  products?: ProductItem[]
+): CartItem[] {
   return cart
-    .map((item) => (item.key === key ? { ...item, quantity: item.quantity + delta } : item))
+    .map((item) => {
+      if (item.key !== key) return item;
+      let nextQty = item.quantity + delta;
+      if (delta > 0 && products) {
+        const availableStock = getAvailableStockForSize(products, item.productId, item.sizeCode);
+        const otherColorsQty =
+          getCartQuantityForProductSize(cart, item.productId, item.sizeCode) - item.quantity;
+        const maxForThisLine = Math.max(0, availableStock - otherColorsQty);
+        nextQty = Math.min(nextQty, maxForThisLine);
+      }
+      return { ...item, quantity: nextQty };
+    })
     .filter((item) => item.quantity > 0);
 }
 
 export function removeCartItem(cart: CartItem[], key: string): CartItem[] {
   return cart.filter((item) => item.key !== key);
+}
+
+export function reconcileCartWithProducts(
+  cart: CartItem[],
+  products: ProductItem[]
+): CartItem[] {
+  const allocatedByProductSize = new Map<string, number>();
+  const reconciled: CartItem[] = [];
+
+  for (const item of cart) {
+    const product = products.find((p) => p.id === item.productId);
+    if (!product || product.isActive === false) continue;
+    if (product.hiddenColorIds?.includes(item.color.id)) continue;
+
+    const availableStock = getAvailableStockForSize(products, item.productId, item.sizeCode);
+    if (availableStock <= 0) continue;
+
+    const sizeKey = `${item.productId}::${item.sizeCode}`;
+    const alreadyAllocated = allocatedByProductSize.get(sizeKey) ?? 0;
+    const remaining = Math.max(0, availableStock - alreadyAllocated);
+    if (remaining <= 0) continue;
+
+    const safeQty = Math.min(item.quantity, remaining);
+    allocatedByProductSize.set(sizeKey, alreadyAllocated + safeQty);
+
+    reconciled.push({
+      ...item,
+      priceRon: product.priceRon,
+      quantity: safeQty,
+    });
+  }
+
+  return reconciled;
+}
+
+export function validateCartStock(
+  cart: CartItem[],
+  products: ProductItem[]
+): { valid: boolean; issues: string[] } {
+  if (cart.length === 0) {
+    return { valid: false, issues: ['Coșul este gol.'] };
+  }
+
+  const requestedBySize = new Map<string, { name: string; sizeLabel: string; productId: string; sizeCode: string; qty: number }>();
+  for (const item of cart) {
+    const k = `${item.productId}::${item.sizeCode}`;
+    const existing = requestedBySize.get(k);
+    if (existing) {
+      existing.qty += item.quantity;
+    } else {
+      requestedBySize.set(k, {
+        name: item.name,
+        sizeLabel: item.sizeLabel,
+        productId: item.productId,
+        sizeCode: item.sizeCode,
+        qty: item.quantity,
+      });
+    }
+  }
+
+  const issues: string[] = [];
+  for (const req of requestedBySize.values()) {
+    const available = getAvailableStockForSize(products, req.productId, req.sizeCode);
+    if (available <= 0) {
+      issues.push(`Modelul ${req.name} (mărimea ${req.sizeLabel}) are stoc epuizat și nu poate fi comandat.`);
+    } else if (req.qty > available) {
+      issues.push(
+        `Stoc insuficient pentru ${req.name} (mărimea ${req.sizeLabel}): ai ${req.qty} buc. în coș, dar mai sunt doar ${available} buc. în stoc.`
+      );
+    }
+  }
+
+  return {
+    valid: issues.length === 0,
+    issues,
+  };
+}
+
+export function roundRon(amount: number): number {
+  const num = Number(amount);
+  if (!Number.isFinite(num)) return 0;
+  return Math.round(num * 100) / 100;
+}
+
+export function parsePriceInput(raw: string): number {
+  const normalized = String(raw || '')
+    .trim()
+    .replace(/\s+/g, '')
+    .replace(',', '.');
+  if (!/^\d+(\.\d{1,2})?$/.test(normalized)) {
+    const fallback = Number(normalized);
+    if (!Number.isFinite(fallback) || fallback <= 0) return NaN;
+    return roundRon(fallback);
+  }
+  return roundRon(parseFloat(normalized));
 }
 
 export function calculateCartTotals(cart: CartItem[]): {
@@ -1249,11 +1400,15 @@ export function calculateCartTotals(cart: CartItem[]): {
   remainingForFreeShippingRon: number;
 } {
   const itemCount = cart.reduce((acc, item) => acc + item.quantity, 0);
-  const subtotalRon = cart.reduce((acc, item) => acc + item.priceRon * item.quantity, 0);
+  const subtotalRon = roundRon(
+    cart.reduce((acc, item) => acc + item.priceRon * item.quantity, 0)
+  );
   const qualifiesForFreeShipping = subtotalRon >= FREE_SHIPPING_THRESHOLD_RON || subtotalRon === 0;
   const shippingRon = subtotalRon === 0 ? 0 : qualifiesForFreeShipping ? 0 : STANDARD_SHIPPING_RON;
-  const totalRon = subtotalRon + shippingRon;
-  const remainingForFreeShippingRon = Math.max(0, FREE_SHIPPING_THRESHOLD_RON - subtotalRon);
+  const totalRon = roundRon(subtotalRon + shippingRon);
+  const remainingForFreeShippingRon = roundRon(
+    Math.max(0, FREE_SHIPPING_THRESHOLD_RON - subtotalRon)
+  );
 
   return {
     itemCount,
@@ -1266,7 +1421,12 @@ export function calculateCartTotals(cart: CartItem[]): {
 }
 
 export function formatRon(amount: number): string {
-  return `${amount.toLocaleString('ro-RO')} RON`;
+  const rounded = roundRon(amount);
+  const hasDecimals = Math.abs(rounded - Math.round(rounded)) > 0.0001;
+  return `${rounded.toLocaleString('ro-RO', {
+    minimumFractionDigits: hasDecimals ? 2 : 0,
+    maximumFractionDigits: 2,
+  })} RON`;
 }
 
 export function validateCheckoutForm(input: CheckoutFormInput): CheckoutValidationResult {
@@ -1304,7 +1464,7 @@ export function updateProductPrice(
   productId: string,
   newPriceRon: number
 ): ProductItem[] {
-  const safePrice = Math.max(1, Math.round(Number(newPriceRon) || 0));
+  const safePrice = Math.max(1, Math.min(100000, roundRon(Number(newPriceRon) || 0)));
   return products.map((product) =>
     product.id === productId ? { ...product, priceRon: safePrice } : product
   );
@@ -1363,15 +1523,15 @@ export function setProductSizeAvailability(
     if (product.id !== productId) return product;
     return {
       ...product,
-      sizes: product.sizes.map((sz) =>
-        sz.code === sizeCode
-          ? {
-              ...sz,
-              inStock,
-              stock: inStock ? sz.stock : 0,
-            }
-          : sz
-      ),
+      sizes: product.sizes.map((sz) => {
+        if (sz.code !== sizeCode) return sz;
+        const nextStock = inStock ? Math.max(1, sz.stock) : 0;
+        return {
+          ...sz,
+          inStock: nextStock > 0,
+          stock: nextStock,
+        };
+      }),
     };
   });
 }
@@ -1386,11 +1546,14 @@ export function setAllSizesAvailabilityForProduct(
     if (product.id !== productId) return product;
     return {
       ...product,
-      sizes: product.sizes.map((sz) => ({
-        ...sz,
-        inStock,
-        stock: !inStock || resetStockToZero ? 0 : sz.stock,
-      })),
+      sizes: product.sizes.map((sz) => {
+        const nextStock = !inStock || resetStockToZero ? 0 : Math.max(1, sz.stock);
+        return {
+          ...sz,
+          inStock: nextStock > 0,
+          stock: nextStock,
+        };
+      }),
     };
   });
 }

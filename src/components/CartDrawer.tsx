@@ -25,6 +25,7 @@ import {
   useElements,
 } from '@stripe/react-stripe-js';
 import {
+  ProductItem,
   CartItem,
   CheckoutFormInput,
   OrderRecord,
@@ -32,9 +33,12 @@ import {
   calculateCartTotals,
   formatRon,
   validateCheckoutForm,
+  getAvailableStockForSize,
+  getCartQuantityForProductSize,
+  validateCartStock,
 } from '../utils/shopLogic';
 import { GarmentHangerSvg } from './GarmentHangerSvg';
-import { CustomerProfile } from '../firebase';
+import { CustomerProfile, verifyOrderStockInDb } from '../firebase';
 
 export const PENDING_STRIPE_ORDER_KEY = 'pityes_pending_stripe_order_v1';
 
@@ -202,6 +206,7 @@ interface CartDrawerProps {
   isOpen: boolean;
   onClose: () => void;
   items: CartItem[];
+  products: ProductItem[];
   onUpdateQty: (key: string, delta: number) => void;
   onRemoveItem: (key: string) => void;
   onClearCart: () => void;
@@ -216,6 +221,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   isOpen,
   onClose,
   items,
+  products,
   onUpdateQty,
   onRemoveItem,
   onClearCart,
@@ -258,6 +264,8 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
     mode: null,
   });
   const [stripeLoading, setStripeLoading] = useState<boolean>(false);
+  const [verifyingStock, setVerifyingStock] = useState<boolean>(false);
+  const [stockError, setStockError] = useState<string | null>(null);
   const [stripeInitError, setStripeInitError] = useState<string | null>(null);
   const [pendingStripe, setPendingStripe] = useState<PendingStripeSession | null>(null);
 
@@ -309,6 +317,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   const [errors, setErrors] = useState<Partial<Record<keyof CheckoutFormInput, string>>>({});
 
   const totals = calculateCartTotals(items);
+  const stockValidation = useMemo(() => validateCartStock(items, products), [items, products]);
   const shippingProgressPct = Math.min(
     100,
     Math.round((totals.subtotalRon / FREE_SHIPPING_THRESHOLD_RON) * 100)
@@ -391,6 +400,39 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
 
     setErrors({});
     setStripeInitError(null);
+    setStockError(null);
+
+    const localStockCheck = validateCartStock(items, products);
+    if (!localStockCheck.valid) {
+      setStockError(localStockCheck.issues[0] || 'Stoc insuficient pentru produsele din coș.');
+      return;
+    }
+
+    setVerifyingStock(true);
+    try {
+      const dbStockCheck = await verifyOrderStockInDb(
+        items.map((item) => ({
+          productId: item.productId,
+          name: item.name,
+          categoryLabel: item.categoryLabel,
+          sizeCode: item.sizeCode,
+          sizeLabel: item.sizeLabel,
+          quantity: item.quantity,
+          priceRon: item.priceRon,
+          colorName: item.color.name,
+          colorHex: item.color.fabricHex,
+        }))
+      );
+      if (!dbStockCheck.valid) {
+        setStockError(
+          dbStockCheck.error || 'Stocul s-a epuizat pentru unul dintre produsele selectate.'
+        );
+        return;
+      }
+    } finally {
+      setVerifyingStock(false);
+    }
+
     const randomCode = Math.floor(1000 + Math.random() * 9000);
     const newOrderId = `PY-${randomCode}`;
 
@@ -637,14 +679,14 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                           <div className="flex items-center gap-2 font-semibold text-[#141413]">
                             <Truck className="w-4 h-4 text-[#D91C24] shrink-0" />
                             {totals.qualifiesForFreeShipping ? (
-                              <span>Livrare Gratuită în Husă Sartorială PIT YES</span>
+                              <span>Livrare Gratuită + Husă de Protecție GRATUITĂ</span>
                             ) : (
                               <span>
                                 Mai adaugă{' '}
                                 <strong className="font-bold text-[#D91C24]">
                                   {formatRon(totals.remainingForFreeShippingRon)}
                                 </strong>{' '}
-                                pentru livrare gratuită
+                                pentru livrare gratuită · Husă de Protecție GRATUITĂ
                               </span>
                             )}
                           </div>
@@ -660,9 +702,35 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                         </div>
                       </div>
 
+                      {/* Stock Issue Alert Banner in Cart */}
+                      {!stockValidation.valid && stockValidation.issues.length > 0 && (
+                        <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-300 text-rose-950 text-xs font-semibold space-y-1">
+                          {stockValidation.issues.map((issue, idx) => (
+                            <p key={idx} className="flex items-start gap-2">
+                              <AlertCircle className="w-4 h-4 text-[#D91C24] shrink-0 mt-0.5" />
+                              <span>{issue}</span>
+                            </p>
+                          ))}
+                        </div>
+                      )}
+
                       {/* Itemized Boutique Cards */}
                       <ul className="space-y-3.5">
-                        {items.map((item) => (
+                        {items.map((item) => {
+                          const availableStock = getAvailableStockForSize(
+                            products,
+                            item.productId,
+                            item.sizeCode
+                          );
+                          const totalInCartForSize = getCartQuantityForProductSize(
+                            items,
+                            item.productId,
+                            item.sizeCode
+                          );
+                          const isAtStockLimit =
+                            availableStock <= 0 || totalInCartForSize >= availableStock;
+
+                          return (
                           <li
                             key={item.key}
                             className="group p-3.5 rounded-2xl bg-white/85 border border-[#141413]/10 shadow-xs hover:border-[#141413]/25 transition-all flex gap-4 items-center"
@@ -710,6 +778,15 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                                     />
                                     <span>{item.color.name}</span>
                                   </span>
+                                  {availableStock <= 0 ? (
+                                    <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-rose-100 text-[10px] font-bold text-[#D91C24]">
+                                      Stoc epuizat
+                                    </span>
+                                  ) : isAtStockLimit ? (
+                                    <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-amber-100 text-[10px] font-bold text-amber-900">
+                                      Max {availableStock} buc.
+                                    </span>
+                                  ) : null}
                                 </div>
                               </div>
 
@@ -729,9 +806,19 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                                   </span>
                                   <button
                                     type="button"
+                                    disabled={isAtStockLimit}
                                     onClick={() => onUpdateQty(item.key, 1)}
                                     aria-label={`Crește cantitatea pentru ${item.name}`}
-                                    className="w-7 h-7 rounded-full text-[#141413] hover:bg-[#141413] hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+                                    title={
+                                      isAtStockLimit
+                                        ? `Stoc maxim disponibil: ${availableStock} buc.`
+                                        : 'Crește cantitatea'
+                                    }
+                                    className={`w-7 h-7 rounded-full flex items-center justify-center transition-colors ${
+                                      isAtStockLimit
+                                        ? 'text-[#575551]/40 cursor-not-allowed'
+                                        : 'text-[#141413] hover:bg-[#141413] hover:text-white cursor-pointer'
+                                    }`}
                                   >
                                     <Plus className="w-3 h-3" />
                                   </button>
@@ -743,7 +830,8 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                               </div>
                             </div>
                           </li>
-                        ))}
+                          );
+                        })}
                       </ul>
                     </div>
                   )}
@@ -757,6 +845,12 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                   className="space-y-4"
                   noValidate
                 >
+                  {(stockError || (!stockValidation.valid && stockValidation.issues[0])) && (
+                    <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-300 text-rose-950 text-xs font-semibold flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 text-[#D91C24] shrink-0 mt-0.5" />
+                      <span>{stockError || stockValidation.issues[0]}</span>
+                    </div>
+                  )}
                   <div>
                     <label
                       htmlFor="checkout-fullName"
@@ -1030,7 +1124,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                       Mulțumim, {confirmedSummary.customerName}!
                     </h3>
                     <p className="text-sm text-[#575551] max-w-xs mx-auto leading-relaxed">
-                      Piesele tale sartoriale PIT YES sunt pregătite pe umeraș și vor fi expediate către {confirmedSummary.city}.
+                      Piesele tale PIT YES sunt pregătite pe umeraș în Husă de Protecție și vor fi expediate către {confirmedSummary.city}.
                     </p>
                   </div>
 
@@ -1048,12 +1142,15 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                       </span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-[#575551]">Ambalaj & Livrare:</span>
-                      <span className="font-semibold">Husă Sartorială PIT YES</span>
+                      <span className="text-[#575551]">Husă de Protecție:</span>
+                      <span className="font-semibold text-emerald-800">GRATUITĂ</span>
                     </div>
-                    <div className="flex justify-between pt-2.5 border-t border-[#141413]/10 text-base font-bold">
+                    <div className="flex justify-between items-baseline pt-2.5 border-t border-[#141413]/10 text-base font-bold">
                       <span>Total Comandă:</span>
-                      <span className="tabular-nums">{formatRon(confirmedSummary.totalRon)}</span>
+                      <span className="tabular-nums text-right">
+                        {formatRon(confirmedSummary.totalRon)}{' '}
+                        <span className="text-[11px] font-normal text-[#575551]">(TVA inclus)</span>
+                      </span>
                     </div>
                   </div>
 
@@ -1096,18 +1193,27 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                   <div className="flex justify-between text-[#575551]">
                     <span className="inline-flex items-center gap-1.5">
                       <Sparkles className="w-3.5 h-3.5 text-[#D91C24]" />
-                      <span>Livrare în Husă Sartorială</span>
+                      <span>Husă de Protecție</span>
                     </span>
+                    <span className="font-bold text-emerald-800">GRATUITĂ</span>
+                  </div>
+                  <div className="flex justify-between text-[#575551]">
+                    <span>Livrare prin Curier</span>
                     <span className="font-bold text-emerald-800 tabular-nums">
                       {totals.shippingRon === 0 ? 'GRATUITĂ' : formatRon(totals.shippingRon)}
                     </span>
                   </div>
-                  <div className="flex items-baseline justify-between pt-3 border-t border-[#141413]/12">
+                  <div className="flex items-baseline justify-between gap-2 pt-3 border-t border-[#141413]/12">
                     <span className="font-serif text-lg font-bold text-[#141413]">
                       Total de Plată
                     </span>
-                    <span className="font-serif text-2xl font-bold text-[#141413] tabular-nums">
-                      {formatRon(totals.totalRon)}
+                    <span className="text-right">
+                      <span className="font-serif text-2xl font-bold text-[#141413] tabular-nums">
+                        {formatRon(totals.totalRon)}
+                      </span>{' '}
+                      <span className="text-[11px] font-sans font-medium text-[#575551] whitespace-nowrap">
+                        (TVA inclus)
+                      </span>
                     </span>
                   </div>
                 </div>
@@ -1116,14 +1222,18 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                   <button
                     key="btn-goto-checkout"
                     type="button"
+                    disabled={!stockValidation.valid}
                     onClick={() => {
                       setErrors({});
                       setStripeInitError(null);
+                      setStockError(null);
                       setStep('checkout');
                     }}
-                    className="w-full py-4 px-6 bg-[#141413] hover:bg-[#D91C24] text-white text-xs font-bold uppercase tracking-widest rounded-full flex items-center justify-center gap-2.5 transition-all cursor-pointer whitespace-nowrap shadow-md"
+                    className="w-full py-4 px-6 bg-[#141413] hover:bg-[#D91C24] disabled:bg-[#CFCBC1] disabled:text-[#575551] disabled:cursor-not-allowed text-white text-xs font-bold uppercase tracking-widest rounded-full flex items-center justify-center gap-2.5 transition-all cursor-pointer whitespace-nowrap shadow-md"
                   >
-                    <span>Finalizează Comanda</span>
+                    <span>
+                      {stockValidation.valid ? 'Finalizează Comanda' : 'Verifică Stocul din Coș'}
+                    </span>
                     <ArrowRight className="w-4 h-4" />
                   </button>
                 ) : (
@@ -1131,10 +1241,15 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                     key="btn-submit-checkout"
                     type="submit"
                     form="checkout-form"
-                    disabled={stripeLoading}
-                    className="w-full py-4 px-6 bg-[#D91C24] hover:bg-[#B8141B] disabled:opacity-60 text-white text-xs font-bold uppercase tracking-widest rounded-full flex items-center justify-center gap-2.5 transition-all cursor-pointer whitespace-nowrap shadow-md"
+                    disabled={stripeLoading || verifyingStock || !stockValidation.valid}
+                    className="w-full py-4 px-6 bg-[#D91C24] hover:bg-[#B8141B] disabled:opacity-60 disabled:cursor-not-allowed text-white text-xs font-bold uppercase tracking-widest rounded-full flex items-center justify-center gap-2.5 transition-all cursor-pointer whitespace-nowrap shadow-md"
                   >
-                    {stripeLoading ? (
+                    {verifyingStock ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>Se verifică stocul disponibil...</span>
+                      </>
+                    ) : stripeLoading ? (
                       <>
                         <Loader2 className="w-4 h-4 animate-spin" />
                         <span>Se inițiază plata Stripe...</span>

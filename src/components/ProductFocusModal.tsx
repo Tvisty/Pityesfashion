@@ -5,8 +5,11 @@ import {
   ProductItem,
   ColorVariant,
   SizeOption,
+  CartItem,
   GarmentViewSide,
   formatRon,
+  isSizeOrderable,
+  getCartQuantityForProductSize,
 } from '../utils/shopLogic';
 import { GarmentHangerSvg } from './GarmentHangerSvg';
 
@@ -14,6 +17,7 @@ interface ProductFocusModalProps {
   product: ProductItem;
   totalCount: number;
   initialColor?: ColorVariant;
+  cartItems?: CartItem[];
   onClose: () => void;
   onNavigate: (direction: 'prev' | 'next') => void;
   onAddToCart: (product: ProductItem, color: ColorVariant, size: SizeOption) => void;
@@ -23,13 +27,14 @@ export const ProductFocusModal: React.FC<ProductFocusModalProps> = ({
   product,
   totalCount,
   initialColor,
+  cartItems = [],
   onClose,
   onNavigate,
   onAddToCart,
 }) => {
   const modalScrollRef = useRef<HTMLDivElement>(null);
   const firstAvailableSize =
-    product.sizes.find((s) => s.inStock) || product.sizes[0];
+    product.sizes.find((s) => isSizeOrderable(s)) || product.sizes[0];
   const [selectedColor, setSelectedColor] = useState<ColorVariant>(
     initialColor || product.colors[0]
   );
@@ -41,7 +46,7 @@ export const ProductFocusModal: React.FC<ProductFocusModalProps> = ({
   useEffect(() => {
     setSelectedColor(initialColor || product.colors[0]);
     const available =
-      product.sizes.find((s) => s.inStock) || product.sizes[0];
+      product.sizes.find((s) => isSizeOrderable(s)) || product.sizes[0];
     setSelectedSize(available);
     setViewSide('fata');
     setIsExtraZoomed(false);
@@ -68,10 +73,18 @@ export const ProductFocusModal: React.FC<ProductFocusModalProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [onClose, onNavigate]);
 
-  const isSelectedSizeAvailable = Boolean(selectedSize && selectedSize.inStock);
+  const hasAnyOrderableSize = product.sizes.some((s) => isSizeOrderable(s));
+  const isSelectedSizeAvailable = isSizeOrderable(selectedSize);
+  const inCartForSelectedSize = selectedSize
+    ? getCartQuantityForProductSize(cartItems, product.id, selectedSize.code)
+    : 0;
+  const remainingCanAdd = isSelectedSizeAvailable
+    ? Math.max(0, selectedSize.stock - inCartForSelectedSize)
+    : 0;
+  const canAddSelectedSize = isSelectedSizeAvailable && remainingCanAdd > 0;
 
   const handleBuy = () => {
-    if (!isSelectedSizeAvailable) return;
+    if (!canAddSelectedSize) return;
     onAddToCart(product, selectedColor, selectedSize);
     setJustAdded(true);
     setTimeout(() => setJustAdded(false), 1200);
@@ -155,7 +168,10 @@ export const ProductFocusModal: React.FC<ProductFocusModalProps> = ({
           </div>
           <div className="text-right">
             <p className="font-mono text-xl font-bold text-[#141413] tabular-nums">
-              {formatRon(product.priceRon)}
+              {formatRon(product.priceRon)}{' '}
+              <span className="text-[11px] font-sans font-normal text-[#575551]">
+                (TVA inclus)
+              </span>
             </p>
             <span className="text-[11px] text-[#575551] font-mono">
               Mărimi {product.sizeRangeLabel}
@@ -186,8 +202,11 @@ export const ProductFocusModal: React.FC<ProductFocusModalProps> = ({
               {product.name}
             </h2>
 
-            <p className="hidden lg:block font-mono text-2xl sm:text-3xl font-bold text-[#141413] tabular-nums pt-1">
-              {formatRon(product.priceRon)}
+            <p className="hidden lg:flex lg:items-baseline lg:flex-wrap lg:gap-x-2 font-mono text-2xl sm:text-3xl font-bold text-[#141413] tabular-nums pt-1">
+              <span>{formatRon(product.priceRon)}</span>
+              <span className="font-sans text-xs sm:text-sm font-medium text-[#575551]">
+                (TVA inclus)
+              </span>
             </p>
 
             <div className="pt-2 lg:pt-4 lg:border-t border-[#141413]/15 space-y-1.5 sm:space-y-2 text-xs sm:text-base text-[#575551]">
@@ -202,6 +221,12 @@ export const ProductFocusModal: React.FC<ProductFocusModalProps> = ({
                 Material:{' '}
                 <strong className="font-semibold text-[#141413]">
                   {product.composition}
+                </strong>
+              </p>
+              <p className="leading-relaxed">
+                Husă de Protecție:{' '}
+                <strong className="font-semibold text-emerald-800">
+                  Inclusă GRATUIT
                 </strong>
               </p>
               {product.fitNote && (
@@ -243,7 +268,7 @@ export const ProductFocusModal: React.FC<ProductFocusModalProps> = ({
                                 key={szCode}
                                 onClick={() => {
                                   const match = product.sizes.find(
-                                    (s) => s.code === szCode && s.inStock
+                                    (s) => s.code === szCode && isSizeOrderable(s)
                                   );
                                   if (match) setSelectedSize(match);
                                 }}
@@ -491,8 +516,22 @@ export const ProductFocusModal: React.FC<ProductFocusModalProps> = ({
               <span className="font-bold uppercase tracking-wider text-[#141413] whitespace-nowrap">
                 Selectează Mărimea ({product.sizeRangeLabel})
               </span>
-              <span className="font-mono text-xs font-semibold text-[#575551] whitespace-nowrap">
-                {isSelectedSizeAvailable ? 'În stoc' : 'Stoc epuizat'}
+              <span
+                className={`font-mono text-xs font-semibold whitespace-nowrap ${
+                  !isSelectedSizeAvailable
+                    ? 'text-[#D91C24]'
+                    : selectedSize.stock === 1
+                    ? 'text-amber-800'
+                    : 'text-emerald-800'
+                }`}
+              >
+                {!hasAnyOrderableSize
+                  ? 'Stoc epuizat'
+                  : !isSelectedSizeAvailable
+                  ? 'Stoc epuizat'
+                  : selectedSize.stock === 1
+                  ? 'Ultima bucată'
+                  : `În stoc (${selectedSize.stock} buc.)`}
               </span>
             </div>
 
@@ -503,7 +542,7 @@ export const ProductFocusModal: React.FC<ProductFocusModalProps> = ({
             >
               {product.sizes.map((sizeObj) => {
                 const isSelected = selectedSize.code === sizeObj.code;
-                const available = sizeObj.inStock;
+                const available = isSizeOrderable(sizeObj);
                 return (
                   <button
                     key={sizeObj.code}
@@ -532,26 +571,30 @@ export const ProductFocusModal: React.FC<ProductFocusModalProps> = ({
 
             <button
               type="button"
-              disabled={!isSelectedSizeAvailable}
+              disabled={!canAddSelectedSize}
               onClick={handleBuy}
-              className={`w-full py-3.5 sm:py-5 px-5 sm:px-6 rounded-2xl font-bold text-xs sm:text-base uppercase tracking-wider flex items-center justify-center gap-2.5 transition-all whitespace-nowrap shadow-md ${
-                !isSelectedSizeAvailable
+              className={`w-full py-3.5 sm:py-5 px-4 sm:px-6 rounded-2xl font-bold text-xs sm:text-sm uppercase tracking-wider flex items-center justify-center gap-2.5 text-center leading-snug transition-all shadow-md ${
+                !canAddSelectedSize
                   ? 'bg-[#CFCBC1] text-[#575551] cursor-not-allowed'
                   : justAdded
                   ? 'bg-emerald-700 text-white cursor-pointer'
                   : 'bg-[#D91C24] hover:bg-[#B8141B] text-white cursor-pointer'
               }`}
             >
-              {!isSelectedSizeAvailable ? (
-                <span>Stoc Epuizat pentru Mărimea {selectedSize?.label}</span>
+              {!hasAnyOrderableSize ? (
+                <span>Stoc Epuizat — Indisponibil</span>
+              ) : !isSelectedSizeAvailable ? (
+                <span>Mărimea {selectedSize?.label} — Epuizat</span>
+              ) : remainingCanAdd <= 0 ? (
+                <span>Stoc Maxim în Coș ({selectedSize.stock} buc.)</span>
               ) : justAdded ? (
                 <>
-                  <Check className="w-5 h-5" />
+                  <Check className="w-5 h-5 shrink-0" />
                   <span>Adăugat în Coș</span>
                 </>
               ) : (
                 <>
-                  <ShoppingBag className="w-5 h-5" />
+                  <ShoppingBag className="w-5 h-5 shrink-0" />
                   <span>Adaugă în Coș — Mărimea {selectedSize.label}</span>
                 </>
               )}
