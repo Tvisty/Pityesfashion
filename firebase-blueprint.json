@@ -1,0 +1,228 @@
+{
+  "entities": {
+    "ProductInventory": {
+      "title": "ProductInventory",
+      "description": "Real-time inventory and pricing record for a PIT YES garment model.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique product identifier matching the catalog slug.",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "priceRon": {
+          "type": "integer",
+          "description": "Retail price of the garment in RON."
+        },
+        "sizes": {
+          "type": "array",
+          "description": "List of European step-by-2 size stock records (max 20 sizes)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "ISO timestamp of the latest stock or price update.",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "required": ["id", "priceRon", "sizes", "updatedAt"]
+    },
+    "CustomerOrder": {
+      "title": "CustomerOrder",
+      "description": "Customer purchase order stored in Firestore and managed in the PIT YES Admin Dashboard.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique order identifier (e.g. PY-4821).",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Formatted Romanian creation timestamp.",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "status": {
+          "type": "string",
+          "description": "Current fulfillment status of the order.",
+          "enum": ["noua", "confirmata", "expediata", "livrata", "anulata"],
+          "minLength": 4,
+          "maxLength": 16
+        },
+        "customer": {
+          "type": "object",
+          "description": "Validated customer shipping and contact information."
+        },
+        "items": {
+          "type": "array",
+          "description": "Ordered garment line items with size, color, quantity, and price."
+        },
+        "subtotalRon": {
+          "type": "integer",
+          "description": "Order subtotal in RON before shipping."
+        },
+        "shippingRon": {
+          "type": "integer",
+          "description": "Shipping fee in RON."
+        },
+        "totalRon": {
+          "type": "integer",
+          "description": "Final order total in RON."
+        },
+        "paymentStatus": {
+          "type": "string",
+          "description": "Payment verification status (platita, in_asteptare, ramburs).",
+          "enum": ["platita", "in_asteptare", "ramburs"],
+          "minLength": 4,
+          "maxLength": 24
+        },
+        "stripePaymentIntentId": {
+          "type": "string",
+          "description": "Verified Stripe PaymentIntent identifier when paid by card.",
+          "minLength": 3,
+          "maxLength": 120,
+          "pattern": "^pi_[a-zA-Z0-9_]+$"
+        }
+      },
+      "required": [
+        "id",
+        "createdAt",
+        "status",
+        "customer",
+        "items",
+        "subtotalRon",
+        "shippingRon",
+        "totalRon"
+      ]
+    },
+    "CustomerAccount": {
+      "title": "CustomerAccount",
+      "description": "Optional registered customer profile for tracking orders and saving delivery details.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique customer account ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fullName": {
+          "type": "string",
+          "description": "Customer full name.",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "description": "Normalized lowercase customer email address.",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "phone": {
+          "type": "string",
+          "description": "Customer phone number.",
+          "minLength": 6,
+          "maxLength": 30
+        },
+        "city": {
+          "type": "string",
+          "description": "Default delivery city.",
+          "minLength": 0,
+          "maxLength": 100
+        },
+        "address": {
+          "type": "string",
+          "description": "Default delivery address.",
+          "minLength": 0,
+          "maxLength": 250
+        },
+        "passwordHash": {
+          "type": "string",
+          "description": "SHA-256 password hash or google-oauth marker.",
+          "minLength": 6,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Account registration timestamp.",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "required": [
+        "id",
+        "fullName",
+        "email",
+        "phone",
+        "city",
+        "address",
+        "passwordHash",
+        "createdAt"
+      ]
+    },
+    "AdminMember": {
+      "title": "AdminMember",
+      "description": "Trusted superadmin membership document authorizing access to the PIT YES Admin Dashboard.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Deterministic superadmin ID derived from email.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "description": "Normalized lowercase superadmin email address.",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "fullName": {
+          "type": "string",
+          "description": "Display name of the superadmin.",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "description": "Role identifier (superadmin).",
+          "enum": ["superadmin"],
+          "minLength": 4,
+          "maxLength": 32
+        },
+        "addedAt": {
+          "type": "string",
+          "description": "Timestamp when the superadmin was added.",
+          "minLength": 1,
+          "maxLength": 64
+        }
+      },
+      "required": ["id", "email", "fullName", "role", "addedAt"]
+    }
+  },
+  "firestore": {
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/ProductInventory" },
+      "description": "Stores live RON prices and per-size stock counts for all PIT YES models."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/CustomerOrder" },
+      "description": "Stores customer orders placed on the storefront and managed in the Admin Dashboard."
+    },
+    "/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/CustomerAccount" },
+      "description": "Stores optional customer accounts for order history tracking and saved delivery details."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminMember" },
+      "description": "Stores verified administrator accounts."
+    }
+  }
+}

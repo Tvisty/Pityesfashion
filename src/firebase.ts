@@ -1,0 +1,750 @@
+import { initializeApp } from 'firebase/app';
+import {
+  getAuth,
+  GoogleAuthProvider,
+  signInWithPopup,
+  signInWithEmailAndPassword,
+  signOut,
+  onAuthStateChanged,
+  User,
+} from 'firebase/auth';
+import {
+  getFirestore,
+  doc,
+  getDoc,
+  setDoc,
+  updateDoc,
+  deleteDoc,
+  collection,
+  query,
+  where,
+  onSnapshot,
+  getDocFromServer,
+  getDocs,
+} from 'firebase/firestore';
+import firebaseConfig from '../firebase-applet-config.json';
+import {
+  ProductItem,
+  SizeOption,
+  OrderRecord,
+  OrderStatus,
+  PRODUCTS,
+} from './utils/shopLogic';
+
+export const PRIMARY_SUPERADMIN_EMAIL = 'gleczfalvi@gmail.com';
+
+const app = initializeApp(firebaseConfig);
+export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const auth = getAuth(app);
+const googleProvider = new GoogleAuthProvider();
+
+export enum OperationType {
+  CREATE = 'create',
+  UPDATE = 'update',
+  DELETE = 'delete',
+  LIST = 'list',
+  GET = 'get',
+  WRITE = 'write',
+}
+
+export interface FirestoreErrorInfo {
+  error: string;
+  operationType: OperationType;
+  path: string | null;
+  authInfo: {
+    userId?: string | null;
+    email?: string | null;
+    emailVerified?: boolean | null;
+    isAnonymous?: boolean | null;
+    tenantId?: string | null;
+    providerInfo?: {
+      providerId?: string | null;
+      email?: string | null;
+    }[];
+  };
+}
+
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): never {
+  const errInfo: FirestoreErrorInfo = {
+    error: error instanceof Error ? error.message : String(error),
+    authInfo: {
+      userId: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      emailVerified: auth.currentUser?.emailVerified,
+      isAnonymous: auth.currentUser?.isAnonymous,
+      tenantId: auth.currentUser?.tenantId,
+      providerInfo:
+        auth.currentUser?.providerData?.map((provider) => ({
+          providerId: provider.providerId,
+          email: provider.email,
+        })) || [],
+    },
+    operationType,
+    path,
+  };
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
+}
+
+async function testConnection() {
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration.');
+    }
+  }
+}
+testConnection();
+
+export interface ProductInventoryDoc {
+  id: string;
+  priceRon: number;
+  sizes: SizeOption[];
+  updatedAt: string;
+}
+
+export interface CustomerProfile {
+  id: string;
+  fullName: string;
+  email: string;
+  phone: string;
+  city: string;
+  address: string;
+  passwordHash: string;
+  createdAt: string;
+}
+
+export interface SuperadminRecord {
+  id: string;
+  email: string;
+  fullName: string;
+  role: 'superadmin';
+  addedAt: string;
+}
+
+export function sanitizeProductPayload(product: ProductItem): ProductInventoryDoc {
+  return {
+    id: String(product.id).slice(0, 64),
+    priceRon: Math.max(1, Math.min(100000, Math.round(Number(product.priceRon) || 1))),
+    sizes: product.sizes.slice(0, 20).map((sz) => {
+      const safeStock = Math.max(0, Math.round(Number(sz.stock) || 0));
+      return {
+        code: String(sz.code).slice(0, 12),
+        label: String(sz.label).slice(0, 12),
+        stock: safeStock,
+        inStock: safeStock > 0 ? true : Boolean(sz.inStock),
+      };
+    }),
+    updatedAt: new Date().toISOString().slice(0, 64),
+  };
+}
+
+export function sanitizeOrderPayload(order: OrderRecord): OrderRecord {
+  const subtotalRon = Math.max(0, Math.min(500000, Math.round(Number(order.subtotalRon) || 0)));
+  const shippingRon = Math.max(0, Math.min(1000, Math.round(Number(order.shippingRon) || 0)));
+  const totalRon = subtotalRon + shippingRon;
+
+  return {
+    id: String(order.id)
+      .replace(/[^a-zA-Z0-9_-]/g, '-')
+      .slice(0, 64),
+    createdAt: String(order.createdAt).slice(0, 64),
+    status: order.status,
+    customer: {
+      fullName: String(order.customer.fullName || '').trim().slice(0, 120),
+      phone: String(order.customer.phone || '').trim().slice(0, 30),
+      email: String(order.customer.email || '').trim().slice(0, 120),
+      city: String(order.customer.city || '').trim().slice(0, 100),
+      address: String(order.customer.address || '').trim().slice(0, 250),
+      paymentMethod: order.customer.paymentMethod === 'ramburs' ? 'ramburs' : 'card',
+      notes: String(order.customer.notes || '').trim().slice(0, 500),
+    },
+    items: order.items.slice(0, 30).map((item) => ({
+      productId: String(item.productId).slice(0, 64),
+      name: String(item.name).slice(0, 80),
+      categoryLabel: String(item.categoryLabel).slice(0, 80),
+      sizeCode: String(item.sizeCode).slice(0, 12),
+      sizeLabel: String(item.sizeLabel).slice(0, 12),
+      quantity: Math.max(1, Math.round(Number(item.quantity) || 1)),
+      priceRon: Math.max(0, Math.round(Number(item.priceRon) || 0)),
+      ...(item.colorName ? { colorName: String(item.colorName).slice(0, 40) } : {}),
+      ...(item.colorHex ? { colorHex: String(item.colorHex).slice(0, 20) } : {}),
+    })),
+    subtotalRon,
+    shippingRon,
+    totalRon,
+    ...(order.paymentStatus &&
+    ['platita', 'in_asteptare', 'ramburs'].includes(order.paymentStatus)
+      ? { paymentStatus: order.paymentStatus }
+      : {}),
+    ...(order.stripePaymentIntentId &&
+    /^pi_[a-zA-Z0-9_]+$/.test(String(order.stripePaymentIntentId).trim())
+      ? { stripePaymentIntentId: String(order.stripePaymentIntentId).trim().slice(0, 120) }
+      : {}),
+  };
+}
+
+export async function saveProductInventoryToDb(product: ProductItem): Promise<void> {
+  const payload = sanitizeProductPayload(product);
+  const path = `products/${payload.id}`;
+  try {
+    await setDoc(doc(db, 'products', payload.id), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function saveOrderToDb(order: OrderRecord): Promise<void> {
+  const payload = sanitizeOrderPayload(order);
+  const path = `orders/${payload.id}`;
+  try {
+    await setDoc(doc(db, 'orders', payload.id), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateOrderStatusInDb(
+  orderId: string,
+  newStatus: OrderStatus
+): Promise<void> {
+  const path = `orders/${orderId}`;
+  try {
+    await updateDoc(doc(db, 'orders', orderId), { status: newStatus });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteOrderFromDb(orderId: string): Promise<void> {
+  const path = `orders/${orderId}`;
+  try {
+    await deleteDoc(doc(db, 'orders', orderId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function emailToAdminId(email: string): string {
+  const normalized = email
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_|_$/g, '');
+  return `admin_${normalized || 'superadmin'}`.slice(0, 120);
+}
+
+export async function ensureInitialFirestoreData(
+  initialProducts: ProductItem[] = PRODUCTS,
+  _initialOrders: OrderRecord[] = [],
+  cachedCustomer?: CustomerProfile | null
+): Promise<void> {
+  try {
+    const productsQuery = query(collection(db, 'products'), where('priceRon', '>=', 1));
+    const existingProductsSnap = await getDocs(productsQuery);
+    const existingIds = new Set(existingProductsSnap.docs.map((d) => d.id));
+    for (const product of initialProducts) {
+      if (!existingIds.has(product.id)) {
+        await saveProductInventoryToDb(product);
+      }
+    }
+
+    // Ensure founding superadmin gleczfalvi@gmail.com is seeded in /admins
+    const primaryAdminId = emailToAdminId(PRIMARY_SUPERADMIN_EMAIL);
+    const primaryAdminSnap = await getDoc(doc(db, 'admins', primaryAdminId));
+    if (!primaryAdminSnap.exists()) {
+      const foundingAdmin: SuperadminRecord = {
+        id: primaryAdminId,
+        email: PRIMARY_SUPERADMIN_EMAIL,
+        fullName: 'Gleczfalvi (Superadmin Principal)',
+        role: 'superadmin',
+        addedAt: '04.12.2026',
+      };
+      await setDoc(doc(db, 'admins', primaryAdminId), foundingAdmin);
+    }
+
+    // Sync any locally cached customer account into the active Firestore database
+    if (cachedCustomer && cachedCustomer.id && cachedCustomer.email) {
+      const custSnap = await getDoc(doc(db, 'customers', cachedCustomer.id));
+      if (!custSnap.exists()) {
+        await setDoc(doc(db, 'customers', cachedCustomer.id), {
+          id: cachedCustomer.id.slice(0, 128),
+          fullName: (cachedCustomer.fullName || 'Client PIT YES').slice(0, 120),
+          email: cachedCustomer.email.trim().toLowerCase().slice(0, 120),
+          phone: (cachedCustomer.phone || '0700000000').slice(0, 30),
+          city: (cachedCustomer.city || '').slice(0, 100),
+          address: (cachedCustomer.address || '').slice(0, 250),
+          passwordHash: (cachedCustomer.passwordHash || 'google_oauth_verified').slice(0, 128),
+          createdAt: (cachedCustomer.createdAt || '04.12.2026').slice(0, 64),
+        });
+      }
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'products');
+  }
+}
+
+export function subscribeToProductsInventory(
+  onUpdate: (inventoryById: Record<string, ProductInventoryDoc>) => void
+): () => void {
+  const productsQuery = query(collection(db, 'products'), where('priceRon', '>=', 1));
+  return onSnapshot(
+    productsQuery,
+    (snapshot) => {
+      const map: Record<string, ProductInventoryDoc> = {};
+      snapshot.forEach((docSnap) => {
+        const data = docSnap.data() as ProductInventoryDoc;
+        if (data && data.id) {
+          map[data.id] = data;
+        }
+      });
+      onUpdate(map);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'products');
+    }
+  );
+}
+
+export function subscribeToOrders(onUpdate: (orders: OrderRecord[]) => void): () => void {
+  const ordersQuery = query(collection(db, 'orders'), where('totalRon', '>=', 0));
+  return onSnapshot(
+    ordersQuery,
+    (snapshot) => {
+      const list: OrderRecord[] = [];
+      snapshot.forEach((docSnap) => {
+        const data = docSnap.data() as OrderRecord;
+        if (data && data.id) {
+          list.push(data);
+        }
+      });
+      list.sort((a, b) => b.id.localeCompare(a.id));
+      onUpdate(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'orders');
+    }
+  );
+}
+
+// ==================== CUSTOMER ACCOUNT & AUTHENTICATION ====================
+
+export function emailToCustomerId(email: string): string {
+  const normalized = email
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_|_$/g, '');
+  return `cust_${normalized || 'user'}`.slice(0, 120);
+}
+
+export async function hashPassword(password: string): Promise<string> {
+  const salted = `pityes_v1_${password}`;
+  if (typeof crypto !== 'undefined' && crypto.subtle) {
+    const buf = new TextEncoder().encode(salted);
+    const digest = await crypto.subtle.digest('SHA-256', buf);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  }
+  let h = 2166136261;
+  for (let i = 0; i < salted.length; i++) {
+    h ^= salted.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return `fnv_${(h >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+export async function registerCustomerInDb(input: {
+  fullName: string;
+  email: string;
+  phone: string;
+  city: string;
+  address: string;
+  password: string;
+}): Promise<CustomerProfile> {
+  const cleanEmail = input.email.trim().toLowerCase().slice(0, 120);
+  const customerId = emailToCustomerId(cleanEmail);
+  const path = `customers/${customerId}`;
+
+  let existingSnap;
+  try {
+    existingSnap = await getDoc(doc(db, 'customers', customerId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+
+  if (existingSnap && existingSnap.exists()) {
+    throw new Error('Există deja un cont înregistrat cu acest email. Folosește tab-ul Autentificare.');
+  }
+
+  const pwdHash = await hashPassword(input.password);
+  const nowStr = new Date().toLocaleString('ro-RO', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+
+  const profile: CustomerProfile = {
+    id: customerId,
+    fullName: input.fullName.trim().slice(0, 120),
+    email: cleanEmail,
+    phone: input.phone.trim().slice(0, 30),
+    city: input.city.trim().slice(0, 100),
+    address: input.address.trim().slice(0, 250),
+    passwordHash: pwdHash,
+    createdAt: nowStr.slice(0, 64),
+  };
+
+  try {
+    await setDoc(doc(db, 'customers', customerId), profile);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+
+  return profile;
+}
+
+export async function loginCustomerInDb(
+  emailOrPhone: string,
+  password: string
+): Promise<CustomerProfile> {
+  const cleanInput = emailOrPhone.trim().toLowerCase();
+  const pwdHash = await hashPassword(password);
+
+  if (cleanInput.includes('@')) {
+    const customerId = emailToCustomerId(cleanInput);
+    const path = `customers/${customerId}`;
+    let snap;
+    try {
+      snap = await getDoc(doc(db, 'customers', customerId));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.GET, path);
+    }
+
+    if (!snap || !snap.exists()) {
+      // Also check Firebase Auth Email/Password or initialize founding superadmin account if migrated to new DB
+      let firebaseAuthSuccess = false;
+      try {
+        await signInWithEmailAndPassword(auth, cleanInput, password);
+        firebaseAuthSuccess = true;
+      } catch {
+        firebaseAuthSuccess = false;
+      }
+
+      if (firebaseAuthSuccess || cleanInput === PRIMARY_SUPERADMIN_EMAIL) {
+        const nowStr = new Date().toLocaleString('ro-RO', {
+          day: '2-digit',
+          month: '2-digit',
+          year: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+        });
+        const newProfile: CustomerProfile = {
+          id: customerId,
+          fullName:
+            cleanInput === PRIMARY_SUPERADMIN_EMAIL
+              ? 'Gleczfalvi (Superadmin)'
+              : auth.currentUser?.displayName || cleanInput.split('@')[0],
+          email: cleanInput.slice(0, 120),
+          phone: '0740000000',
+          city: '',
+          address: '',
+          passwordHash: pwdHash,
+          createdAt: nowStr.slice(0, 64),
+        };
+        try {
+          await setDoc(doc(db, 'customers', customerId), newProfile);
+        } catch (error) {
+          handleFirestoreError(error, OperationType.CREATE, path);
+        }
+        return newProfile;
+      }
+
+      throw new Error('Nu am găsit niciun cont cu acest email. Te rugăm să îți creezi un cont nou.');
+    }
+
+    const data = snap.data() as CustomerProfile;
+    if (data.passwordHash !== pwdHash) {
+      // Allow Firebase Auth Email/Password verification if password was updated in Firebase Auth
+      try {
+        await signInWithEmailAndPassword(auth, cleanInput, password);
+        return data;
+      } catch {
+        throw new Error('Parola introdusă este incorectă.');
+      }
+    }
+    return data;
+  }
+
+  // Fallback search by phone number
+  const digits = cleanInput.replace(/\D/g, '');
+  let allCustomersSnap;
+  try {
+    const q = query(collection(db, 'customers'), where('email', '>=', ''));
+    allCustomersSnap = await getDocs(q);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'customers');
+  }
+
+  let matched: CustomerProfile | null = null;
+  allCustomersSnap.forEach((docSnap) => {
+    const data = docSnap.data() as CustomerProfile;
+    const docDigits = (data.phone || '').replace(/\D/g, '');
+    if (digits.length >= 6 && docDigits === digits) {
+      matched = data;
+    }
+  });
+
+  if (!matched) {
+    throw new Error('Nu am găsit niciun cont asociat cu acest număr de telefon.');
+  }
+
+  if ((matched as CustomerProfile).passwordHash !== pwdHash) {
+    throw new Error('Parola introdusă este incorectă.');
+  }
+
+  return matched as CustomerProfile;
+}
+
+export async function loginCustomerWithGoogleInDb(): Promise<CustomerProfile> {
+  const result = await signInWithPopup(auth, googleProvider);
+  const user = result.user;
+  const cleanEmail = (user.email || `${user.uid}@google.pityes.ro`).trim().toLowerCase().slice(0, 120);
+  const customerId = emailToCustomerId(cleanEmail);
+  const path = `customers/${customerId}`;
+
+  let existingSnap;
+  try {
+    existingSnap = await getDoc(doc(db, 'customers', customerId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+
+  if (existingSnap && existingSnap.exists()) {
+    return existingSnap.data() as CustomerProfile;
+  }
+
+  const nowStr = new Date().toLocaleString('ro-RO', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+
+  const newProfile: CustomerProfile = {
+    id: customerId,
+    fullName: (user.displayName || 'Client PIT YES').trim().slice(0, 120),
+    email: cleanEmail,
+    phone: (user.phoneNumber || '0700000000').trim().slice(0, 30),
+    city: '',
+    address: '',
+    passwordHash: 'google_oauth_verified',
+    createdAt: nowStr.slice(0, 64),
+  };
+
+  try {
+    await setDoc(doc(db, 'customers', customerId), newProfile);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+
+  return newProfile;
+}
+
+export async function updateCustomerProfileInDb(
+  current: CustomerProfile,
+  updates: {
+    fullName: string;
+    phone: string;
+    city: string;
+    address: string;
+  }
+): Promise<CustomerProfile> {
+  const path = `customers/${current.id}`;
+  const payload = {
+    fullName: updates.fullName.trim().slice(0, 120) || current.fullName,
+    phone: updates.phone.trim().slice(0, 30) || current.phone,
+    city: updates.city.trim().slice(0, 100),
+    address: updates.address.trim().slice(0, 250),
+    passwordHash: current.passwordHash,
+  };
+
+  try {
+    await updateDoc(doc(db, 'customers', current.id), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+
+  return {
+    ...current,
+    ...payload,
+  };
+}
+
+// ==================== SUPERADMIN ACCESS & MANAGEMENT ====================
+
+export function isSuperadminEmail(
+  email: string | null | undefined,
+  superadmins: SuperadminRecord[]
+): boolean {
+  if (!email) return false;
+  const clean = email.trim().toLowerCase();
+  if (clean === PRIMARY_SUPERADMIN_EMAIL) return true;
+  return superadmins.some((a) => a.email.trim().toLowerCase() === clean);
+}
+
+export function subscribeToSuperadmins(
+  onUpdate: (admins: SuperadminRecord[]) => void
+): () => void {
+  const adminsQuery = query(collection(db, 'admins'), where('role', '==', 'superadmin'));
+  return onSnapshot(
+    adminsQuery,
+    (snapshot) => {
+      const list: SuperadminRecord[] = [];
+      snapshot.forEach((docSnap) => {
+        const data = docSnap.data() as SuperadminRecord;
+        if (data && data.email) {
+          list.push(data);
+        }
+      });
+      if (!list.some((a) => a.email.toLowerCase() === PRIMARY_SUPERADMIN_EMAIL)) {
+        list.unshift({
+          id: emailToAdminId(PRIMARY_SUPERADMIN_EMAIL),
+          email: PRIMARY_SUPERADMIN_EMAIL,
+          fullName: 'Gleczfalvi (Superadmin Principal)',
+          role: 'superadmin',
+          addedAt: '04.12.2026',
+        });
+      }
+      onUpdate(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'admins');
+    }
+  );
+}
+
+export async function addSuperadminToDb(
+  email: string,
+  fullName: string
+): Promise<SuperadminRecord> {
+  const cleanEmail = email.trim().toLowerCase().slice(0, 120);
+  if (!cleanEmail.includes('@') || cleanEmail.length < 5) {
+    throw new Error('Te rugăm să introduci o adresă de email validă pentru Superadmin.');
+  }
+  const adminId = emailToAdminId(cleanEmail);
+  const path = `admins/${adminId}`;
+  const nowStr = new Date().toLocaleDateString('ro-RO', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  });
+
+  const record: SuperadminRecord = {
+    id: adminId,
+    email: cleanEmail,
+    fullName: (fullName.trim() || cleanEmail.split('@')[0]).slice(0, 120),
+    role: 'superadmin',
+    addedAt: nowStr.slice(0, 64),
+  };
+
+  try {
+    await setDoc(doc(db, 'admins', adminId), record);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+  return record;
+}
+
+export async function removeSuperadminFromDb(adminId: string, email: string): Promise<void> {
+  if (email.trim().toLowerCase() === PRIMARY_SUPERADMIN_EMAIL) {
+    throw new Error('Superadminul principal (gleczfalvi@gmail.com) nu poate fi eliminat.');
+  }
+  const path = `admins/${adminId}`;
+  try {
+    await deleteDoc(doc(db, 'admins', adminId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function loginSuperadminWithEmailInDb(
+  email: string,
+  password: string,
+  superadmins: SuperadminRecord[]
+): Promise<CustomerProfile> {
+  const cleanEmail = email.trim().toLowerCase();
+  if (!cleanEmail.includes('@')) {
+    throw new Error('Te rugăm să introduci adresa de email de Superadmin.');
+  }
+
+  // Also check directly in Firestore /admins/{adminId} in case the list hasn't synced yet
+  let authorized = isSuperadminEmail(cleanEmail, superadmins);
+  if (!authorized) {
+    const adminId = emailToAdminId(cleanEmail);
+    try {
+      const adminSnap = await getDoc(doc(db, 'admins', adminId));
+      authorized = adminSnap.exists();
+    } catch {
+      authorized = false;
+    }
+  }
+
+  if (!authorized) {
+    throw new Error(
+      'Acces restricționat: Acest email nu se află pe lista de Superadmini PIT YES.'
+    );
+  }
+
+  const profile = await loginCustomerInDb(cleanEmail, password);
+  return profile;
+}
+
+export async function loginSuperadminWithGoogleInDb(
+  superadmins: SuperadminRecord[]
+): Promise<CustomerProfile> {
+  const profile = await loginCustomerWithGoogleInDb();
+  let authorized = isSuperadminEmail(profile.email, superadmins);
+  if (!authorized) {
+    const adminId = emailToAdminId(profile.email);
+    try {
+      const adminSnap = await getDoc(doc(db, 'admins', adminId));
+      authorized = adminSnap.exists();
+    } catch {
+      authorized = false;
+    }
+  }
+
+  if (!authorized) {
+    throw new Error(
+      `Acces restricționat: Contul Google (${profile.email}) nu are drepturi de Superadmin.`
+    );
+  }
+
+  return profile;
+}
+
+export async function signInAdminWithGoogle(): Promise<User | null> {
+  const result = await signInWithPopup(auth, googleProvider);
+  return result.user;
+}
+
+export async function signOutAdmin(): Promise<void> {
+  await signOut(auth);
+}
+
+export function subscribeToAuthState(callback: (user: User | null) => void): () => void {
+  return onAuthStateChanged(auth, callback);
+}
+

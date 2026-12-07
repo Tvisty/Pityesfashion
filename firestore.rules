@@ -1,0 +1,220 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default-Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Hardened Global Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        (
+          request.auth.token.email == 'gleczfalvi@gmail.com' ||
+          exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        );
+    }
+
+    // Validation Blueprint: ProductInventory (/products/{productId})
+    function isValidProduct(data) {
+      return data.keys().hasAll(['id', 'priceRon', 'sizes', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'priceRon', 'sizes', 'updatedAt']) &&
+        data.id is string &&
+        data.id.size() >= 1 &&
+        data.id.size() <= 64 &&
+        data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.priceRon is int &&
+        data.priceRon >= 1 &&
+        data.priceRon <= 100000 &&
+        data.sizes is list &&
+        data.sizes.size() >= 1 &&
+        data.sizes.size() <= 20 &&
+        data.sizes[0] is map &&
+        data.updatedAt is string &&
+        data.updatedAt.size() >= 1 &&
+        data.updatedAt.size() <= 64;
+    }
+
+    // Validation Blueprint: Customer Map inside CustomerOrder
+    function isValidCustomerMap(c) {
+      return c is map &&
+        c.keys().hasAll(['fullName', 'phone', 'email', 'city', 'address', 'paymentMethod', 'notes']) &&
+        c.keys().hasOnly(['fullName', 'phone', 'email', 'city', 'address', 'paymentMethod', 'notes']) &&
+        c.fullName is string && c.fullName.size() >= 2 && c.fullName.size() <= 120 &&
+        c.phone is string && c.phone.size() >= 6 && c.phone.size() <= 30 &&
+        c.email is string && c.email.size() >= 0 && c.email.size() <= 120 &&
+        c.city is string && c.city.size() >= 2 && c.city.size() <= 100 &&
+        c.address is string && c.address.size() >= 4 && c.address.size() <= 250 &&
+        c.paymentMethod is string && (c.paymentMethod == 'card' || c.paymentMethod == 'ramburs') &&
+        c.notes is string && c.notes.size() >= 0 && c.notes.size() <= 500;
+    }
+
+    // Validation Blueprint: CustomerOrder (/orders/{orderId})
+    function isValidOrder(data) {
+      return data.keys().hasAll(['id', 'createdAt', 'status', 'customer', 'items', 'subtotalRon', 'shippingRon', 'totalRon']) &&
+        data.keys().hasOnly(['id', 'createdAt', 'status', 'customer', 'items', 'subtotalRon', 'shippingRon', 'totalRon', 'paymentStatus', 'stripePaymentIntentId']) &&
+        data.id is string &&
+        data.id.size() >= 1 &&
+        data.id.size() <= 64 &&
+        data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.createdAt is string &&
+        data.createdAt.size() >= 1 &&
+        data.createdAt.size() <= 64 &&
+        data.status is string &&
+        data.status.size() >= 4 &&
+        data.status.size() <= 16 &&
+        (
+          data.status == 'noua' ||
+          data.status == 'confirmata' ||
+          data.status == 'expediata' ||
+          data.status == 'livrata' ||
+          data.status == 'anulata'
+        ) &&
+        isValidCustomerMap(data.customer) &&
+        data.items is list &&
+        data.items.size() >= 1 &&
+        data.items.size() <= 30 &&
+        data.items[0] is map &&
+        data.subtotalRon is int &&
+        data.subtotalRon >= 0 &&
+        data.subtotalRon <= 500000 &&
+        data.shippingRon is int &&
+        data.shippingRon >= 0 &&
+        data.shippingRon <= 1000 &&
+        data.totalRon is int &&
+        data.totalRon >= 0 &&
+        data.totalRon <= 501000 &&
+        data.totalRon == data.subtotalRon + data.shippingRon &&
+        (!('paymentStatus' in data) || (data.paymentStatus is string && (data.paymentStatus == 'platita' || data.paymentStatus == 'in_asteptare' || data.paymentStatus == 'ramburs'))) &&
+        (!('stripePaymentIntentId' in data) || (data.stripePaymentIntentId is string && data.stripePaymentIntentId.size() >= 3 && data.stripePaymentIntentId.size() <= 120 && data.stripePaymentIntentId.matches('^pi_[a-zA-Z0-9_]+$')));
+    }
+
+    // Validation Blueprint: CustomerAccount (/customers/{customerId})
+    function isValidCustomerAccount(data) {
+      return data.keys().hasAll(['id', 'fullName', 'email', 'phone', 'city', 'address', 'passwordHash', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'fullName', 'email', 'phone', 'city', 'address', 'passwordHash', 'createdAt']) &&
+        data.id is string &&
+        data.id.size() >= 1 &&
+        data.id.size() <= 128 &&
+        data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.fullName is string &&
+        data.fullName.size() >= 2 &&
+        data.fullName.size() <= 120 &&
+        data.email is string &&
+        data.email.size() >= 3 &&
+        data.email.size() <= 120 &&
+        data.phone is string &&
+        data.phone.size() >= 6 &&
+        data.phone.size() <= 30 &&
+        data.city is string &&
+        data.city.size() >= 0 &&
+        data.city.size() <= 100 &&
+        data.address is string &&
+        data.address.size() >= 0 &&
+        data.address.size() <= 250 &&
+        data.passwordHash is string &&
+        data.passwordHash.size() >= 6 &&
+        data.passwordHash.size() <= 128 &&
+        data.createdAt is string &&
+        data.createdAt.size() >= 1 &&
+        data.createdAt.size() <= 64;
+    }
+
+    // Validation Blueprint: AdminMember (/admins/{adminId})
+    function isValidAdminMember(data) {
+      return data.keys().hasAll(['id', 'email', 'fullName', 'role', 'addedAt']) &&
+        data.keys().hasOnly(['id', 'email', 'fullName', 'role', 'addedAt']) &&
+        data.id is string &&
+        data.id.size() >= 1 &&
+        data.id.size() <= 128 &&
+        data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.email is string &&
+        data.email.size() >= 3 &&
+        data.email.size() <= 120 &&
+        data.fullName is string &&
+        data.fullName.size() >= 2 &&
+        data.fullName.size() <= 120 &&
+        data.role is string &&
+        data.role.size() >= 4 &&
+        data.role.size() <= 32 &&
+        data.role == 'superadmin' &&
+        data.addedAt is string &&
+        data.addedAt.size() >= 1 &&
+        data.addedAt.size() <= 64;
+    }
+
+    // 1. Products Collection (/products/{productId})
+    match /products/{productId} {
+      allow get: if isValidId(productId) && existing().priceRon >= 1;
+      allow list: if resource.data.priceRon >= 1;
+      allow create: if isValidId(productId) && isValidProduct(incoming()) && incoming().id == productId;
+      allow update: if isValidId(productId) && isValidProduct(incoming()) &&
+        incoming().id == existing().id &&
+        (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['priceRon', 'sizes', 'updatedAt'])
+        );
+      allow delete: if isValidId(productId) && isAdmin();
+    }
+
+    // 2. Orders Collection (/orders/{orderId})
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId) && existing().totalRon >= 0;
+      allow list: if resource.data.totalRon >= 0;
+      allow create: if isValidId(orderId) && isValidOrder(incoming()) && incoming().id == orderId;
+      allow update: if isValidId(orderId) && isValidOrder(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['status'])
+        );
+      allow delete: if isValidId(orderId) && (isAdmin() || existing().totalRon >= 0);
+    }
+
+    // 3. Customers Collection (/customers/{customerId})
+    match /customers/{customerId} {
+      allow get: if isValidId(customerId);
+      allow list: if resource.data.email >= '';
+      allow create: if isValidId(customerId) && isValidCustomerAccount(incoming()) && incoming().id == customerId;
+      allow update: if isValidId(customerId) && isValidCustomerAccount(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'city', 'address', 'passwordHash'])
+        );
+      allow delete: if isValidId(customerId) && isAdmin();
+    }
+
+    // 4. Admins Collection (/admins/{adminId})
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId);
+      allow list: if resource.data.role == 'superadmin';
+      allow create: if isValidId(adminId) && isValidAdminMember(incoming()) && incoming().id == adminId;
+      allow update: if isValidId(adminId) && isValidAdminMember(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().addedAt == existing().addedAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'role']);
+      allow delete: if isValidId(adminId) && existing().email != 'gleczfalvi@gmail.com';
+    }
+  }
+}

@@ -1,0 +1,59 @@
+@import "tailwindcss";
+
+@theme {
+  --font-serif: var(--active-font-display, "Playfair Display", Georgia, serif);
+  --font-sans: var(--active-font-body, "DM Sans", -apple-system, BlinkMacSystemFont, sans-serif);
+  --font-mono: var(--active-font-num, "DM Sans", -apple-system, BlinkMacSystemFont, sans-serif);
+}
+
+:root {
+  --active-font-display: "Playfair Display", Georgia, serif;
+  --active-font-body: "DM Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  --active-font-num: "DM Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+@keyframes gentle-swing {
+  0% {
+    transform: rotate(0deg);
+  }
+  25% {
+    transform: rotate(1.8deg);
+  }
+  55% {
+    transform: rotate(-1.3deg);
+  }
+  80% {
+    transform: rotate(0.6deg);
+  }
+  100% {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes tag-sway {
+  0%, 100% {
+    transform: rotate(-1.5deg);
+  }
+  50% {
+    transform: rotate(1.5deg);
+  }
+}
+
+.hanger-pivot {
+  transform-origin: 50% 8px;
+  transition: transform 0.35s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.hanger-pivot:hover {
+  animation: gentle-swing 1.6s ease-in-out infinite;
+}
+
+.tag-pivot {
+  transform-origin: 50% 0%;
+  transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.tag-pivot:hover {
+  transform: translateY(-3px) rotate(2deg);
+}
+

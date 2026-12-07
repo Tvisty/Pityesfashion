@@ -1,0 +1,8 @@
+{
+  "name": "PIT YES — Atelier & Showroom de Paltoane și Sacouri",
+  "description": "Showroom interactiv și magazin online de paltoane și sacouri premium pentru bărbați, cu prezentare pe umerașe, zoom în prim-plan și coș lateral.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

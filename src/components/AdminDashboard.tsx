@@ -1,0 +1,1083 @@
+import React, { useState, useMemo } from 'react';
+import {
+  ArrowLeft,
+  Package,
+  ShoppingBag,
+  Search,
+  Plus,
+  Minus,
+  Trash2,
+  CheckCircle2,
+  Clock,
+  Truck,
+  XCircle,
+  Phone,
+  Mail,
+  MapPin,
+  CreditCard,
+  Banknote,
+  AlertTriangle,
+  ShieldCheck,
+  Lock,
+  LogOut,
+  AlertCircle,
+} from 'lucide-react';
+import {
+  ProductItem,
+  OrderRecord,
+  OrderStatus,
+  GarmentCategory,
+  filterProductsByCategory,
+  formatRon,
+  getTotalProductStock,
+} from '../utils/shopLogic';
+import { GarmentHangerSvg } from './GarmentHangerSvg';
+import {
+  CustomerProfile,
+  SuperadminRecord,
+  isSuperadminEmail,
+  loginSuperadminWithEmailInDb,
+  loginSuperadminWithGoogleInDb,
+} from '../firebase';
+
+interface AdminDashboardProps {
+  products: ProductItem[];
+  orders: OrderRecord[];
+  superadmins: SuperadminRecord[];
+  currentCustomer: CustomerProfile | null;
+  onCustomerChange: (profile: CustomerProfile | null) => void;
+  onClose: () => void;
+  onUpdatePrice: (productId: string, newPriceRon: number) => void;
+  onUpdateSizeStock: (productId: string, sizeCode: string, newStock: number) => void;
+  onSetAllSizesStock: (productId: string, newStock: number) => void;
+  onSetSizeAvailability: (productId: string, sizeCode: string, inStock: boolean) => void;
+  onSetAllSizesAvailable: (productId: string) => void;
+  onUpdateOrderStatus: (orderId: string, status: OrderStatus) => void;
+  onDeleteOrder: (orderId: string) => void;
+}
+
+const ORDER_STATUS_META: Record<
+  OrderStatus,
+  { label: string; badgeClass: string; icon: React.ReactNode }
+> = {
+  noua: {
+    label: 'Comandă Nouă',
+    badgeClass: 'bg-amber-100 text-amber-900 border-amber-300',
+    icon: <Clock className="w-3.5 h-3.5" />,
+  },
+  confirmata: {
+    label: 'Confirmată',
+    badgeClass: 'bg-blue-100 text-blue-900 border-blue-300',
+    icon: <CheckCircle2 className="w-3.5 h-3.5" />,
+  },
+  expediata: {
+    label: 'Expediată Curier',
+    badgeClass: 'bg-purple-100 text-purple-900 border-purple-300',
+    icon: <Truck className="w-3.5 h-3.5" />,
+  },
+  livrata: {
+    label: 'Livrată Finalizat',
+    badgeClass: 'bg-emerald-100 text-emerald-900 border-emerald-300',
+    icon: <CheckCircle2 className="w-3.5 h-3.5" />,
+  },
+  anulata: {
+    label: 'Anulată',
+    badgeClass: 'bg-rose-100 text-rose-900 border-rose-300',
+    icon: <XCircle className="w-3.5 h-3.5" />,
+  },
+};
+
+export const AdminDashboard: React.FC<AdminDashboardProps> = ({
+  products,
+  orders,
+  superadmins,
+  currentCustomer,
+  onCustomerChange,
+  onClose,
+  onUpdatePrice,
+  onUpdateSizeStock,
+  onSetAllSizesStock,
+  onSetSizeAvailability,
+  onSetAllSizesAvailable,
+  onUpdateOrderStatus,
+  onDeleteOrder,
+}) => {
+  const [activeTab, setActiveTab] = useState<'comenzi' | 'stocuri'>('comenzi');
+  const [categoryFilter, setCategoryFilter] = useState<GarmentCategory>('toate');
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [orderStatusFilter, setOrderStatusFilter] = useState<OrderStatus | 'toate'>('toate');
+  const [priceInputs, setPriceInputs] = useState<Record<string, string>>({});
+  const [savedNoticeId, setSavedNoticeId] = useState<string | null>(null);
+
+  // Superadmin Login state
+  const [loginEmail, setLoginEmail] = useState<string>('');
+  const [loginPassword, setLoginPassword] = useState<string>('');
+  const [loginLoading, setLoginLoading] = useState<boolean>(false);
+  const [loginError, setLoginError] = useState<string | null>(null);
+
+  const isAuthenticatedSuperadmin = useMemo(
+    () => Boolean(currentCustomer && isSuperadminEmail(currentCustomer.email, superadmins)),
+    [currentCustomer, superadmins]
+  );
+
+  const stats = useMemo(() => {
+    const activeOrders = orders.filter((o) => o.status !== 'anulata');
+    const totalRevenueRon = activeOrders.reduce((acc, o) => acc + o.totalRon, 0);
+    const newOrdersCount = orders.filter((o) => o.status === 'noua').length;
+    const totalStockPieces = products.reduce((acc, p) => acc + getTotalProductStock(p), 0);
+    const outOfStockSizesCount = products.reduce(
+      (acc, p) => acc + p.sizes.filter((s) => !s.inStock).length,
+      0
+    );
+
+    return {
+      totalOrders: orders.length,
+      newOrdersCount,
+      totalRevenueRon,
+      totalStockPieces,
+      outOfStockSizesCount,
+    };
+  }, [orders, products]);
+
+  const filteredOrders = useMemo(() => {
+    return orders.filter((order) => {
+      if (orderStatusFilter !== 'toate' && order.status !== orderStatusFilter) {
+        return false;
+      }
+      if (!searchQuery.trim()) return true;
+      const q = searchQuery.toLowerCase();
+      return (
+        order.id.toLowerCase().includes(q) ||
+        order.customer.fullName.toLowerCase().includes(q) ||
+        order.customer.phone.toLowerCase().includes(q) ||
+        order.customer.city.toLowerCase().includes(q) ||
+        order.items.some((i) => i.name.toLowerCase().includes(q))
+      );
+    });
+  }, [orders, orderStatusFilter, searchQuery]);
+
+  const filteredProducts = useMemo(() => {
+    const byCat = filterProductsByCategory(products, categoryFilter);
+    if (!searchQuery.trim()) return byCat;
+    const q = searchQuery.toLowerCase();
+    return byCat.filter(
+      (p) =>
+        p.name.toLowerCase().includes(q) ||
+        p.categoryLabel.toLowerCase().includes(q) ||
+        p.sizeRangeLabel.toLowerCase().includes(q)
+    );
+  }, [products, categoryFilter, searchQuery]);
+
+  const handlePriceCommit = (product: ProductItem, rawValue: string) => {
+    const parsed = parseInt(rawValue, 10);
+    if (!Number.isNaN(parsed) && parsed > 0) {
+      onUpdatePrice(product.id, parsed);
+      setSavedNoticeId(product.id);
+      setTimeout(() => {
+        setSavedNoticeId((prev) => (prev === product.id ? null : prev));
+      }, 1500);
+    }
+    setPriceInputs((prev) => {
+      const next = { ...prev };
+      delete next[product.id];
+      return next;
+    });
+  };
+
+  const handleSuperadminEmailLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoginError(null);
+    if (!loginEmail.trim() || !loginPassword) {
+      setLoginError('Te rugăm să introduci emailul de Superadmin și parola contului.');
+      return;
+    }
+    setLoginLoading(true);
+    try {
+      const profile = await loginSuperadminWithEmailInDb(
+        loginEmail,
+        loginPassword,
+        superadmins
+      );
+      onCustomerChange(profile);
+      setLoginPassword('');
+    } catch (err) {
+      setLoginError(
+        err instanceof Error ? err.message : 'Eroare la autentificarea Superadmin.'
+      );
+    } finally {
+      setLoginLoading(false);
+    }
+  };
+
+  const handleSuperadminGoogleLogin = async () => {
+    setLoginError(null);
+    setLoginLoading(true);
+    try {
+      const profile = await loginSuperadminWithGoogleInDb(superadmins);
+      onCustomerChange(profile);
+    } catch (err) {
+      setLoginError(
+        err instanceof Error
+          ? err.message
+          : 'Autentificarea Google pentru Superadmin a fost oprită.'
+      );
+    } finally {
+      setLoginLoading(false);
+    }
+  };
+
+  // ==================== SUPERADMIN LOGIN GATE ====================
+  if (!isAuthenticatedSuperadmin) {
+    return (
+      <div
+        className="fixed inset-0 z-50 bg-[#ECEAE4] text-[#141413] overflow-y-auto flex flex-col justify-between"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="admin-login-title"
+      >
+        <header className="w-full border-b border-[#141413]/12 bg-[#ECEAE4]/95 backdrop-blur-md">
+          <div className="w-full max-w-[1440px] mx-auto px-6 sm:px-10 lg:px-16 py-4 flex items-center justify-between gap-4">
+            <div className="flex items-center gap-4">
+              <img
+                src="/PityesLogo.webp"
+                alt="PIT YES Fashion Logo"
+                className="h-11 sm:h-12 w-auto object-contain block"
+              />
+              <div className="h-8 w-[1px] bg-[#141413]/15 hidden sm:block" />
+              <div>
+                <span className="text-[10px] font-bold uppercase tracking-[0.22em] text-[#D91C24] block">
+                  Acces Securizat · PIT YES
+                </span>
+                <p className="font-serif text-lg sm:text-xl font-bold text-[#141413]">
+                  Autentificare Superadmin
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={onClose}
+              className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-bold uppercase tracking-wider text-white bg-[#141413] hover:bg-[#D91C24] rounded-full transition-colors cursor-pointer whitespace-nowrap shadow-xs"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Înapoi în Magazin</span>
+            </button>
+          </div>
+        </header>
+
+        <div className="flex-1 flex items-center justify-center px-6 py-12">
+          <div className="w-full max-w-md p-7 sm:p-9 rounded-3xl bg-[#F6F4F0] border border-[#141413]/15 shadow-xl space-y-6">
+            <div className="space-y-2 text-center">
+              <div className="w-12 h-12 rounded-2xl bg-[#141413] text-white flex items-center justify-center mx-auto shadow-sm">
+                <ShieldCheck className="w-6 h-6 text-[#D91C24]" />
+              </div>
+              <span className="inline-block px-3 py-1 rounded-full bg-[#141413]/8 text-[10px] font-bold uppercase tracking-[0.2em] text-[#141413]">
+                Doar Conturi Superadmin
+              </span>
+              <h1
+                id="admin-login-title"
+                className="font-serif text-2xl sm:text-3xl font-bold text-[#141413]"
+              >
+                Admin Dashboard Login
+              </h1>
+              <p className="text-xs text-[#575551] leading-relaxed">
+                Introdu emailul de Superadmin și parola contului tău pentru a gestiona stocurile,
+                prețurile și comenzile reale din Firestore.
+              </p>
+            </div>
+
+            {currentCustomer && !isSuperadminEmail(currentCustomer.email, superadmins) && (
+              <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 text-xs flex items-start gap-2.5">
+                <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-bold">Cont fără acces de Superadmin</p>
+                  <p className="mt-0.5">
+                    Ești conectat ca <strong>{currentCustomer.email}</strong>, care este un cont de
+                    client. Autentifică-te mai jos cu un cont de Superadmin.
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {loginError && (
+              <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-300 text-rose-950 text-xs font-semibold flex items-start gap-2.5">
+                <AlertCircle className="w-4 h-4 text-[#D91C24] shrink-0 mt-0.5" />
+                <span>{loginError}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleSuperadminEmailLogin} className="space-y-4">
+              <div>
+                <label className="block text-[11px] font-bold uppercase tracking-wider text-[#575551] mb-1.5">
+                  Email Superadmin
+                </label>
+                <div className="relative">
+                  <Mail className="w-4 h-4 text-[#575551] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="email"
+                    required
+                    value={loginEmail}
+                    onChange={(e) => setLoginEmail(e.target.value)}
+                    placeholder="ex: gleczfalvi@gmail.com"
+                    className="w-full pl-10 pr-4 py-3 text-sm bg-white border border-[#141413]/20 rounded-xl focus:outline-none focus:border-[#141413]"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold uppercase tracking-wider text-[#575551] mb-1.5">
+                  Parolă Cont Superadmin
+                </label>
+                <div className="relative">
+                  <Lock className="w-4 h-4 text-[#575551] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="password"
+                    required
+                    value={loginPassword}
+                    onChange={(e) => setLoginPassword(e.target.value)}
+                    placeholder="Parola contului tău"
+                    className="w-full pl-10 pr-4 py-3 text-sm bg-white border border-[#141413]/20 rounded-xl focus:outline-none focus:border-[#141413]"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={loginLoading}
+                className="w-full py-3.5 px-6 rounded-full bg-[#141413] hover:bg-[#D91C24] disabled:opacity-50 text-white text-xs font-bold uppercase tracking-[0.18em] transition-colors cursor-pointer shadow-sm"
+              >
+                {loginLoading ? 'Se verifică accesul...' : 'Intră în Admin Dashboard'}
+              </button>
+            </form>
+
+            <div className="relative flex items-center justify-center">
+              <div className="border-t border-[#141413]/12 w-full" />
+              <span className="bg-[#F6F4F0] px-3 text-[10px] font-bold uppercase tracking-widest text-[#575551]">
+                sau
+              </span>
+              <div className="border-t border-[#141413]/12 w-full" />
+            </div>
+
+            <button
+              type="button"
+              onClick={handleSuperadminGoogleLogin}
+              disabled={loginLoading}
+              className="w-full py-3 px-5 rounded-full bg-white hover:bg-[#ECEAE3] border border-[#141413]/20 text-[#141413] text-xs font-bold uppercase tracking-wider transition-colors cursor-pointer flex items-center justify-center gap-2.5"
+            >
+              <ShieldCheck className="w-4 h-4 text-[#D91C24]" />
+              <span>Continuă cu Google (Superadmin)</span>
+            </button>
+          </div>
+        </div>
+
+        <footer className="w-full py-4 text-center text-[11px] text-[#575551] border-t border-[#141413]/10">
+          PIT YES Sartorial Atelier · Acces exclusiv pentru Superadminii autorizați
+        </footer>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-[#ECEAE4] text-[#141413] overflow-y-auto flex flex-col justify-between"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="admin-dashboard-title"
+    >
+      {/* ==================== TOP ADMIN HEADER ==================== */}
+      <header className="sticky top-0 z-30 bg-[#ECEAE4]/95 backdrop-blur-md border-b border-[#141413]/12">
+        <div className="w-full max-w-[1440px] mx-auto px-6 sm:px-10 lg:px-16 py-4 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-4">
+            <img
+              src="/PityesLogo.webp"
+              alt="PIT YES Fashion Logo"
+              className="h-11 sm:h-12 w-auto object-contain block"
+            />
+            <div className="h-8 w-[1px] bg-[#141413]/15 hidden sm:block" />
+            <div>
+              <div className="flex items-center gap-2">
+                <h1
+                  id="admin-dashboard-title"
+                  className="font-serif text-xl sm:text-2xl font-bold tracking-tight text-[#141413]"
+                >
+                  Admin Dashboard
+                </h1>
+                <span className="px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider rounded-full bg-[#D91C24] text-white">
+                  SUPERADMIN
+                </span>
+              </div>
+              <p className="text-xs text-[#575551]">
+                Autentificat ca: <strong className="text-[#141413]">{currentCustomer?.email}</strong>
+              </p>
+            </div>
+          </div>
+
+          {/* Center Tabs: Comenzi vs Stocuri & Prețuri vs Superadmini */}
+          <div
+            className="flex flex-wrap items-center gap-1.5 p-1.5 rounded-2xl bg-[#E0DDD4] border border-[#141413]/10"
+            role="tablist"
+            aria-label="Secțiuni Admin Dashboard"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'comenzi'}
+              onClick={() => {
+                setActiveTab('comenzi');
+                setSearchQuery('');
+              }}
+              className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-bold uppercase tracking-wider rounded-xl transition-all cursor-pointer whitespace-nowrap ${
+                activeTab === 'comenzi'
+                  ? 'bg-[#141413] text-white shadow-xs'
+                  : 'text-[#575551] hover:text-[#141413]'
+              }`}
+            >
+              <ShoppingBag className="w-3.5 h-3.5" />
+              <span>Comenzi ({orders.length})</span>
+              {stats.newOrdersCount > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-[#D91C24] text-white text-[10px]">
+                  {stats.newOrdersCount} noi
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'stocuri'}
+              onClick={() => {
+                setActiveTab('stocuri');
+                setSearchQuery('');
+              }}
+              className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-bold uppercase tracking-wider rounded-xl transition-all cursor-pointer whitespace-nowrap ${
+                activeTab === 'stocuri'
+                  ? 'bg-[#141413] text-white shadow-xs'
+                  : 'text-[#575551] hover:text-[#141413]'
+              }`}
+            >
+              <Package className="w-3.5 h-3.5" />
+              <span>Stocuri & Prețuri ({products.length})</span>
+            </button>
+          </div>
+
+          {/* Right Actions: Logout & Back to Shop */}
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onCustomerChange(null)}
+              title="Deconectează contul de Superadmin"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-semibold text-[#575551] hover:text-[#D91C24] bg-[#E2DFD7] hover:bg-[#D5D1C7] rounded-full transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Deconectare</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onClose}
+              className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-bold uppercase tracking-wider text-white bg-[#141413] hover:bg-[#D91C24] rounded-full transition-colors cursor-pointer whitespace-nowrap shadow-xs"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Înapoi în Magazin</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* ==================== MAIN DASHBOARD CONTENT ==================== */}
+      <div className="w-full max-w-[1440px] mx-auto px-6 sm:px-10 lg:px-16 py-8 space-y-8 flex-1">
+        {/* 4 Summary KPI Cards */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="p-5 rounded-2xl bg-[#F6F4F0] border border-[#141413]/10 flex flex-col justify-between">
+            <span className="text-xs font-bold uppercase tracking-wider text-[#575551]">
+              Total Comenzi
+            </span>
+            <div className="mt-2 flex items-baseline justify-between">
+              <span className="font-serif text-3xl font-bold text-[#141413] tabular-nums">
+                {stats.totalOrders}
+              </span>
+              <span className="text-xs font-semibold text-[#D91C24]">
+                {stats.newOrdersCount} comenzi noi
+              </span>
+            </div>
+          </div>
+
+          <div className="p-5 rounded-2xl bg-[#F6F4F0] border border-[#141413]/10 flex flex-col justify-between">
+            <span className="text-xs font-bold uppercase tracking-wider text-[#575551]">
+              Valoare Comenzi Active
+            </span>
+            <div className="mt-2 flex items-baseline justify-between">
+              <span className="font-serif text-3xl font-bold text-[#141413] tabular-nums">
+                {formatRon(stats.totalRevenueRon)}
+              </span>
+              <span className="text-xs text-emerald-800 font-semibold">Livrare Sartorială</span>
+            </div>
+          </div>
+
+          <div className="p-5 rounded-2xl bg-[#F6F4F0] border border-[#141413]/10 flex flex-col justify-between">
+            <span className="text-xs font-bold uppercase tracking-wider text-[#575551]">
+              Total Piese în Stoc
+            </span>
+            <div className="mt-2 flex items-baseline justify-between">
+              <span className="font-serif text-3xl font-bold text-[#141413] tabular-nums">
+                {stats.totalStockPieces} buc.
+              </span>
+              <span className="text-xs text-[#575551]">{products.length} modele pe umerașe</span>
+            </div>
+          </div>
+
+          <div className="p-5 rounded-2xl bg-[#F6F4F0] border border-[#141413]/10 flex flex-col justify-between">
+            <span className="text-xs font-bold uppercase tracking-wider text-[#575551]">
+              Mărimi cu Stoc Epuizat
+            </span>
+            <div className="mt-2 flex items-baseline justify-between">
+              <span
+                className={`font-serif text-3xl font-bold tabular-nums ${
+                  stats.outOfStockSizesCount > 0 ? 'text-[#D91C24]' : 'text-emerald-800'
+                }`}
+              >
+                {stats.outOfStockSizesCount}
+              </span>
+              <span className="text-xs text-[#575551]">
+                {stats.outOfStockSizesCount === 0
+                  ? 'Toate mărimile în stoc'
+                  : 'Mărimi cu 0 bucăți'}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* ==================== TAB 1: COMENZI ==================== */}
+        {activeTab === 'comenzi' && (
+          <section className="space-y-6" aria-label="Gestiune Comenzi">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-[#141413]/10">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { id: 'toate', label: `Toate (${orders.length})` },
+                    { id: 'noua', label: 'Noi' },
+                    { id: 'confirmata', label: 'Confirmate' },
+                    { id: 'expediata', label: 'Expediate' },
+                    { id: 'livrata', label: 'Livrate' },
+                    { id: 'anulata', label: 'Anulate' },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setOrderStatusFilter(tab.id)}
+                    className={`px-3.5 py-2 text-xs font-bold rounded-xl transition-colors cursor-pointer whitespace-nowrap ${
+                      orderStatusFilter === tab.id
+                        ? 'bg-[#141413] text-white'
+                        : 'bg-[#E2DFD7] text-[#575551] hover:text-[#141413]'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Search Orders */}
+              <div className="relative w-full md:w-80">
+                <Search className="w-4 h-4 text-[#575551] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Caută comandă, client, telefon, oraș..."
+                  aria-label="Caută în comenzi"
+                  className="w-full pl-10 pr-4 py-2.5 text-xs bg-[#F6F4F0] border border-[#141413]/15 rounded-xl focus:outline-none focus:border-[#141413]"
+                />
+              </div>
+            </div>
+
+            {filteredOrders.length === 0 ? (
+              <div className="p-12 rounded-3xl bg-[#F6F4F0] border border-[#141413]/10 text-center space-y-3">
+                <ShoppingBag className="w-10 h-10 text-[#575551] mx-auto stroke-[1.5]" />
+                <h2 className="font-serif text-2xl font-bold text-[#141413]">
+                  Nicio comandă găsită
+                </h2>
+                <p className="text-xs text-[#575551] max-w-md mx-auto">
+                  Comenzile plasate de clienți în coșul de cumpărături vor apărea automat în această listă.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {filteredOrders.map((order) => {
+                  const statusMeta = ORDER_STATUS_META[order.status];
+                  return (
+                    <article
+                      key={order.id}
+                      className="p-6 rounded-3xl bg-[#F6F4F0] border border-[#141413]/12 shadow-xs space-y-5"
+                    >
+                      {/* Order Top Row */}
+                      <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-[#141413]/10">
+                        <div className="flex flex-wrap items-center gap-3">
+                          <span className="px-3 py-1 rounded-lg bg-[#141413] text-white text-xs font-bold tracking-wider">
+                            #{order.id}
+                          </span>
+                          <span
+                            className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border ${statusMeta.badgeClass}`}
+                          >
+                            {statusMeta.icon}
+                            <span>{statusMeta.label}</span>
+                          </span>
+                          <span className="text-xs text-[#575551] font-medium">
+                            Plasată: {order.createdAt}
+                          </span>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-3">
+                          <label className="text-xs font-semibold text-[#575551] flex items-center gap-2">
+                            <span>Schimbă status:</span>
+                            <select
+                              aria-label={`Status pentru comanda ${order.id}`}
+                              value={order.status}
+                              onChange={(e) =>
+                                onUpdateOrderStatus(order.id, e.target.value as OrderStatus)
+                              }
+                              className="px-3 py-1.5 text-xs font-bold bg-white border border-[#141413]/20 rounded-xl text-[#141413] focus:outline-none focus:border-[#141413] cursor-pointer"
+                            >
+                              <option value="noua">Comandă Nouă</option>
+                              <option value="confirmata">Confirmată</option>
+                              <option value="expediata">Expediată Curier</option>
+                              <option value="livrata">Livrată Finalizat</option>
+                              <option value="anulata">Anulată</option>
+                            </select>
+                          </label>
+
+                          <button
+                            type="button"
+                            onClick={() => onDeleteOrder(order.id)}
+                            aria-label={`Șterge comanda ${order.id}`}
+                            className="p-2 rounded-xl text-[#575551] hover:text-white hover:bg-[#D91C24] transition-colors cursor-pointer"
+                            title="Șterge comanda"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Order Customer & Items Grid */}
+                      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                        {/* Customer Details */}
+                        <div className="lg:col-span-5 p-4 rounded-2xl bg-[#ECEAE3] border border-[#141413]/8 space-y-2.5 text-xs">
+                          <p className="text-[11px] font-bold uppercase tracking-wider text-[#575551]">
+                            Date Client & Livrare
+                          </p>
+                          <p className="font-serif text-lg font-bold text-[#141413]">
+                            {order.customer.fullName}
+                          </p>
+                          <div className="space-y-1.5 text-[#141413]">
+                            <p className="flex items-center gap-2">
+                              <Phone className="w-3.5 h-3.5 text-[#D91C24] shrink-0" />
+                              <span className="font-semibold">{order.customer.phone}</span>
+                            </p>
+                            <p className="flex items-center gap-2">
+                              <Mail className="w-3.5 h-3.5 text-[#575551] shrink-0" />
+                              <span>{order.customer.email}</span>
+                            </p>
+                            <p className="flex items-start gap-2">
+                              <MapPin className="w-3.5 h-3.5 text-[#575551] shrink-0 mt-0.5" />
+                              <span>
+                                <strong>{order.customer.city}</strong> — {order.customer.address}
+                              </span>
+                            </p>
+                            <p className="flex flex-wrap items-center gap-2 pt-1">
+                              {order.customer.paymentMethod === 'card' ? (
+                                <>
+                                  <CreditCard className="w-3.5 h-3.5 text-emerald-800 shrink-0" />
+                                  <span className="font-semibold text-emerald-900">
+                                    {order.paymentStatus === 'platita'
+                                      ? 'Plătit cu Cardul (Stripe)'
+                                      : 'Plată Card Online (Stripe)'}
+                                  </span>
+                                  {order.stripePaymentIntentId && (
+                                    <span className="px-2 py-0.5 rounded bg-white/80 border border-[#141413]/15 font-mono text-[10px] text-[#575551]">
+                                      {order.stripePaymentIntentId}
+                                    </span>
+                                  )}
+                                </>
+                              ) : (
+                                <>
+                                  <Banknote className="w-3.5 h-3.5 text-amber-800 shrink-0" />
+                                  <span className="font-semibold text-amber-900">
+                                    Plată Ramburs la Livrare
+                                  </span>
+                                </>
+                              )}
+                            </p>
+                          </div>
+                        </div>
+
+                        {/* Ordered Items Table */}
+                        <div className="lg:col-span-7 flex flex-col justify-between space-y-4">
+                          <div className="space-y-2">
+                            <p className="text-[11px] font-bold uppercase tracking-wider text-[#575551]">
+                              Piese Comandate ({order.items.reduce((s, i) => s + i.quantity, 0)})
+                            </p>
+                            <ul className="divide-y divide-[#141413]/10 rounded-2xl bg-white border border-[#141413]/10 overflow-hidden">
+                              {order.items.map((item, idx) => (
+                                <li
+                                  key={`${order.id}-${item.productId}-${item.sizeCode}-${idx}`}
+                                  className="px-4 py-3 flex items-center justify-between gap-4 text-xs"
+                                >
+                                  <div className="flex items-center gap-3">
+                                    <span className="w-7 h-7 rounded-lg bg-[#141413] text-white font-bold flex items-center justify-center tabular-nums">
+                                      {item.quantity}x
+                                    </span>
+                                    <div>
+                                      <p className="font-serif text-base font-bold text-[#141413]">
+                                        {item.name}
+                                      </p>
+                                      <p className="text-[#575551]">{item.categoryLabel}</p>
+                                    </div>
+                                  </div>
+
+                                  <div className="flex flex-wrap items-center gap-2.5">
+                                    {item.colorName && (
+                                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#ECEAE3] font-bold text-[#141413]">
+                                        {item.colorHex && (
+                                          <span
+                                            className="w-3 h-3 rounded-full ring-1 ring-[#141413]/25"
+                                            style={{ backgroundColor: item.colorHex }}
+                                          />
+                                        )}
+                                        <span>{item.colorName}</span>
+                                      </span>
+                                    )}
+                                    <span className="px-2.5 py-1 rounded-lg bg-[#ECEAE3] font-bold text-[#141413]">
+                                      Mărimea {item.sizeLabel}
+                                    </span>
+                                    <span className="font-bold text-sm text-[#141413] tabular-nums">
+                                      {formatRon(item.priceRon * item.quantity)}
+                                    </span>
+                                  </div>
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+
+                          <div className="flex items-center justify-between pt-2 px-1">
+                            <span className="text-xs text-[#575551]">
+                              Transport:{' '}
+                              <strong>
+                                {order.shippingRon === 0
+                                  ? 'GRATUIT (Husă Sartorială)'
+                                  : formatRon(order.shippingRon)}
+                              </strong>
+                            </span>
+                            <div className="flex items-baseline gap-2">
+                              <span className="text-xs font-bold uppercase tracking-wider text-[#575551]">
+                                Total Comandă:
+                              </span>
+                              <span className="font-serif text-2xl font-bold text-[#141413] tabular-nums">
+                                {formatRon(order.totalRon)}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* ==================== TAB 2: STOCURI & PREȚURI ==================== */}
+        {activeTab === 'stocuri' && (
+          <section className="space-y-6" aria-label="Gestiune Stocuri și Prețuri">
+            {/* Category Filter + Search */}
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-[#141413]/10">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { id: 'toate', label: `Toate Modelele (${products.length})` },
+                    { id: 'paltoane-femei', label: 'Paltoane / Jachete Femei (7)' },
+                    { id: 'paltoane-barbati', label: 'Paltoane / Jachete Bărbați (4)' },
+                    { id: 'costume-barbati', label: 'Costume Bărbați (5)' },
+                  ] as const
+                ).map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => setCategoryFilter(cat.id)}
+                    className={`px-3.5 py-2 text-xs font-bold rounded-xl transition-colors cursor-pointer whitespace-nowrap ${
+                      categoryFilter === cat.id
+                        ? 'bg-[#141413] text-white'
+                        : 'bg-[#E2DFD7] text-[#575551] hover:text-[#141413]'
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="relative w-full md:w-80">
+                <Search className="w-4 h-4 text-[#575551] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Caută model (ex: Delia, Antonia, Vera, Alex)..."
+                  aria-label="Caută model în stocuri"
+                  className="w-full pl-10 pr-4 py-2.5 text-xs bg-[#F6F4F0] border border-[#141413]/15 rounded-xl focus:outline-none focus:border-[#141413]"
+                />
+              </div>
+            </div>
+
+            {/* Product Inventory Cards */}
+            <div className="space-y-5">
+              {filteredProducts.map((product) => {
+                const totalStock = getTotalProductStock(product);
+                const outOfStockCount = product.sizes.filter((s) => !s.inStock).length;
+                const currentPriceInput =
+                  priceInputs[product.id] !== undefined
+                    ? priceInputs[product.id]
+                    : String(product.priceRon);
+
+                return (
+                  <article
+                    key={product.id}
+                    className="p-6 rounded-3xl bg-[#F6F4F0] border border-[#141413]/12 shadow-xs space-y-5"
+                  >
+                    {/* Top Row: Thumbnail + Name + Price Editor + Bulk Stock Actions */}
+                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5 pb-5 border-b border-[#141413]/10">
+                      <div className="flex items-center gap-4">
+                        <div className="w-20 h-24 rounded-2xl bg-[#ECEAE3] border border-[#141413]/10 p-1.5 shrink-0 flex items-center justify-center">
+                          <GarmentHangerSvg
+                            style={product.style}
+                            color={product.colors[0]}
+                            side="fata"
+                            showHangerHook={false}
+                            className="w-full h-full"
+                          />
+                        </div>
+
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-[11px] font-bold uppercase tracking-wider text-[#D91C24]">
+                              {product.categoryLabel}
+                            </span>
+                            <span className="text-xs text-[#575551]">
+                              · Mărimi {product.sizeRangeLabel}
+                            </span>
+                          </div>
+                          <h2 className="font-serif text-2xl sm:text-3xl font-bold text-[#141413]">
+                            {product.name}
+                          </h2>
+                          <div className="flex flex-wrap items-center gap-3 pt-0.5 text-xs">
+                            <span className="font-semibold text-[#141413]">
+                              Stoc total: <strong>{totalStock} buc.</strong>
+                            </span>
+                            {outOfStockCount > 0 ? (
+                              <span className="inline-flex items-center gap-1 text-[#D91C24] font-bold">
+                                <AlertTriangle className="w-3.5 h-3.5" />
+                                <span>{outOfStockCount} mărimi epuizate</span>
+                              </span>
+                            ) : (
+                              <span className="text-emerald-800 font-semibold">
+                                Toate mărimile disponibile
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Price Editor & Bulk Size Stock Controls */}
+                      <div className="flex flex-wrap items-center gap-4">
+                        {/* Price Input Box */}
+                        <div className="p-3 rounded-2xl bg-[#ECEAE3] border border-[#141413]/12 flex items-center gap-3">
+                          <div>
+                            <label
+                              htmlFor={`price-input-${product.id}`}
+                              className="block text-[10px] font-bold uppercase tracking-wider text-[#575551]"
+                            >
+                              Preț Model (RON)
+                            </label>
+                            <div className="mt-1 flex items-center gap-2">
+                              <input
+                                id={`price-input-${product.id}`}
+                                type="number"
+                                min={1}
+                                step={10}
+                                value={currentPriceInput}
+                                onChange={(e) =>
+                                  setPriceInputs((prev) => ({
+                                    ...prev,
+                                    [product.id]: e.target.value,
+                                  }))
+                                }
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    handlePriceCommit(product, currentPriceInput);
+                                  }
+                                }}
+                                className="w-28 px-3 py-1.5 text-sm font-bold bg-white border border-[#141413]/20 rounded-xl text-[#141413] tabular-nums focus:outline-none focus:border-[#141413]"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => handlePriceCommit(product, currentPriceInput)}
+                                className="px-3.5 py-1.5 text-xs font-bold bg-[#141413] hover:bg-[#D91C24] text-white rounded-xl transition-colors cursor-pointer whitespace-nowrap"
+                              >
+                                {savedNoticeId === product.id ? 'Salvat ✓' : 'Salvează Preț'}
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Quick Bulk Stock Buttons */}
+                        <div className="flex flex-col gap-1.5">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-[#575551]">
+                            Stoc & Disponibilitate Toate Mărimile
+                          </span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => onSetAllSizesAvailable(product.id)}
+                              className="px-3 py-1.5 text-xs font-bold rounded-xl bg-emerald-100 text-emerald-900 hover:bg-emerald-700 hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+                            >
+                              Disponibil (0)
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onSetAllSizesStock(product.id, 5)}
+                              className="px-3 py-1.5 text-xs font-bold rounded-xl bg-[#E2DFD7] hover:bg-[#141413] hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+                            >
+                              5 buc. / mărime
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onSetAllSizesStock(product.id, 10)}
+                              className="px-3 py-1.5 text-xs font-bold rounded-xl bg-[#E2DFD7] hover:bg-[#141413] hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+                            >
+                              10 buc. / mărime
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onSetAllSizesStock(product.id, 0)}
+                              className="px-3 py-1.5 text-xs font-bold rounded-xl bg-rose-100 text-rose-900 hover:bg-[#D91C24] hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+                            >
+                              Epuizat (0)
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Per-Size Stock Grid (step by 2) */}
+                    <div>
+                      <p className="text-xs font-bold uppercase tracking-wider text-[#575551] mb-3">
+                        Stoc pe Mărimi ({product.sizeRangeLabel} · din 2 în 2)
+                      </p>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-9 gap-2.5">
+                        {product.sizes.map((sz) => {
+                          const stockCount = sz.stock ?? 0;
+                          const isOut = !sz.inStock;
+
+                          return (
+                            <div
+                              key={sz.code}
+                              className={`p-3 rounded-2xl border transition-all flex flex-col justify-between gap-2 ${
+                                isOut
+                                  ? 'bg-rose-50/80 border-rose-300 text-rose-950'
+                                  : 'bg-white border-[#141413]/12 text-[#141413]'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between">
+                                <span className="text-xs font-bold uppercase tracking-wider text-[#575551]">
+                                  Mărime
+                                </span>
+                                <span
+                                  className={`px-2 py-0.5 rounded-md text-xs font-bold tabular-nums ${
+                                    isOut
+                                      ? 'bg-[#D91C24] text-white'
+                                      : 'bg-[#141413] text-white'
+                                  }`}
+                                >
+                                  {sz.label}
+                                </span>
+                              </div>
+
+                              <div className="flex items-center justify-between gap-1 pt-1">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onUpdateSizeStock(
+                                      product.id,
+                                      sz.code,
+                                      Math.max(0, stockCount - 1)
+                                    )
+                                  }
+                                  aria-label={`Scade stocul pentru ${product.name} mărimea ${sz.label}`}
+                                  className="w-7 h-7 rounded-lg bg-[#ECEAE3] hover:bg-[#141413] hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+                                >
+                                  <Minus className="w-3 h-3" />
+                                </button>
+
+                                <input
+                                  type="number"
+                                  min={0}
+                                  aria-label={`Stoc bucăți ${product.name} mărimea ${sz.label}`}
+                                  value={stockCount}
+                                  onChange={(e) =>
+                                    onUpdateSizeStock(
+                                      product.id,
+                                      sz.code,
+                                      Math.max(0, parseInt(e.target.value, 10) || 0)
+                                    )
+                                  }
+                                  className="w-11 text-center text-sm font-bold tabular-nums bg-transparent focus:outline-none"
+                                />
+
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onUpdateSizeStock(product.id, sz.code, stockCount + 1)
+                                  }
+                                  aria-label={`Crește stocul pentru ${product.name} mărimea ${sz.label}`}
+                                  className="w-7 h-7 rounded-lg bg-[#ECEAE3] hover:bg-[#141413] hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+                                >
+                                  <Plus className="w-3 h-3" />
+                                </button>
+                              </div>
+
+                              <div className="text-center">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onSetSizeAvailability(product.id, sz.code, isOut)
+                                  }
+                                  title={
+                                    isOut
+                                      ? 'Apasă pentru a marca disponibil'
+                                      : 'Apasă pentru a marca epuizat'
+                                  }
+                                  className={`text-[10px] font-bold uppercase tracking-wider cursor-pointer hover:underline ${
+                                    isOut ? 'text-[#D91C24]' : 'text-emerald-800'
+                                  }`}
+                                >
+                                  {isOut
+                                    ? 'Stoc Epuizat'
+                                    : stockCount > 0
+                                    ? `${stockCount} în stoc`
+                                    : 'Disponibil'}
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </section>
+        )}
+      </div>
+    </div>
+  );
+};
