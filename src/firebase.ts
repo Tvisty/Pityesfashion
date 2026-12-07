@@ -32,6 +32,11 @@ import {
 } from './utils/shopLogic';
 
 export const PRIMARY_SUPERADMIN_EMAIL = 'gleczfalvi@gmail.com';
+export const SECONDARY_SUPERADMIN_EMAIL = 'miklosalexa96@gmail.com';
+export const BUILTIN_SUPERADMIN_EMAILS: readonly string[] = [
+  PRIMARY_SUPERADMIN_EMAIL,
+  SECONDARY_SUPERADMIN_EMAIL,
+];
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
@@ -256,6 +261,25 @@ export function emailToAdminId(email: string): string {
   return `admin_${normalized || 'superadmin'}`.slice(0, 120);
 }
 
+export function getDefaultSuperadmins(): SuperadminRecord[] {
+  return [
+    {
+      id: emailToAdminId(PRIMARY_SUPERADMIN_EMAIL),
+      email: PRIMARY_SUPERADMIN_EMAIL,
+      fullName: 'Gleczfalvi (Superadmin Principal)',
+      role: 'superadmin',
+      addedAt: '04.12.2026',
+    },
+    {
+      id: emailToAdminId(SECONDARY_SUPERADMIN_EMAIL),
+      email: SECONDARY_SUPERADMIN_EMAIL,
+      fullName: 'Miklos Alexa (Superadmin)',
+      role: 'superadmin',
+      addedAt: '07.12.2026',
+    },
+  ];
+}
+
 export async function ensureInitialFirestoreData(
   initialProducts: ProductItem[] = PRODUCTS,
   _initialOrders: OrderRecord[] = [],
@@ -271,18 +295,12 @@ export async function ensureInitialFirestoreData(
       }
     }
 
-    // Ensure founding superadmin gleczfalvi@gmail.com is seeded in /admins
-    const primaryAdminId = emailToAdminId(PRIMARY_SUPERADMIN_EMAIL);
-    const primaryAdminSnap = await getDoc(doc(db, 'admins', primaryAdminId));
-    if (!primaryAdminSnap.exists()) {
-      const foundingAdmin: SuperadminRecord = {
-        id: primaryAdminId,
-        email: PRIMARY_SUPERADMIN_EMAIL,
-        fullName: 'Gleczfalvi (Superadmin Principal)',
-        role: 'superadmin',
-        addedAt: '04.12.2026',
-      };
-      await setDoc(doc(db, 'admins', primaryAdminId), foundingAdmin);
+    // Ensure founding superadmins (gleczfalvi@gmail.com & miklosalexa96@gmail.com) are seeded in /admins
+    for (const defaultAdmin of getDefaultSuperadmins()) {
+      const adminSnap = await getDoc(doc(db, 'admins', defaultAdmin.id));
+      if (!adminSnap.exists()) {
+        await setDoc(doc(db, 'admins', defaultAdmin.id), defaultAdmin);
+      }
     }
 
     // Sync any locally cached customer account into the active Firestore database
@@ -450,11 +468,19 @@ export async function loginCustomerInDb(
     if (!snap || !snap.exists()) {
       // Also check Firebase Auth Email/Password or initialize founding superadmin account if migrated to new DB
       let firebaseAuthSuccess = false;
+      let firebaseAuthWrongPassword = false;
       try {
         await signInWithEmailAndPassword(auth, cleanInput, password);
         firebaseAuthSuccess = true;
-      } catch {
+      } catch (authErr) {
         firebaseAuthSuccess = false;
+        const code =
+          typeof authErr === 'object' && authErr !== null && 'code' in authErr
+            ? String((authErr as { code?: string }).code || '')
+            : '';
+        if (code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
+          firebaseAuthWrongPassword = true;
+        }
       }
 
       if (firebaseAuthSuccess || cleanInput === PRIMARY_SUPERADMIN_EMAIL) {
@@ -470,9 +496,11 @@ export async function loginCustomerInDb(
           fullName:
             cleanInput === PRIMARY_SUPERADMIN_EMAIL
               ? 'Gleczfalvi (Superadmin)'
-              : auth.currentUser?.displayName || cleanInput.split('@')[0],
+              : cleanInput === SECONDARY_SUPERADMIN_EMAIL
+                ? 'Miklos Alexa (Superadmin)'
+                : auth.currentUser?.displayName || cleanInput.split('@')[0],
           email: cleanInput.slice(0, 120),
-          phone: '0740000000',
+          phone: cleanInput === SECONDARY_SUPERADMIN_EMAIL ? '0749297331' : '0740000000',
           city: '',
           address: '',
           passwordHash: pwdHash,
@@ -486,12 +514,16 @@ export async function loginCustomerInDb(
         return newProfile;
       }
 
+      if (firebaseAuthWrongPassword && BUILTIN_SUPERADMIN_EMAILS.includes(cleanInput)) {
+        throw new Error('Parola introdusă este incorectă.');
+      }
+
       throw new Error('Nu am găsit niciun cont cu acest email. Te rugăm să îți creezi un cont nou.');
     }
 
     const data = snap.data() as CustomerProfile;
     if (data.passwordHash !== pwdHash) {
-      // Allow Firebase Auth Email/Password verification if password was updated in Firebase Auth
+      // Allow Firebase Auth Email/Password verification if password was set or updated in Firebase Auth
       try {
         await signInWithEmailAndPassword(auth, cleanInput, password);
         return data;
@@ -499,6 +531,8 @@ export async function loginCustomerInDb(
         throw new Error('Parola introdusă este incorectă.');
       }
     }
+    // Keep Firebase Auth session synced when credentials match
+    signInWithEmailAndPassword(auth, cleanInput, password).catch(() => {});
     return data;
   }
 
@@ -616,7 +650,7 @@ export function isSuperadminEmail(
 ): boolean {
   if (!email) return false;
   const clean = email.trim().toLowerCase();
-  if (clean === PRIMARY_SUPERADMIN_EMAIL) return true;
+  if (BUILTIN_SUPERADMIN_EMAILS.includes(clean)) return true;
   return superadmins.some((a) => a.email.trim().toLowerCase() === clean);
 }
 
@@ -634,14 +668,10 @@ export function subscribeToSuperadmins(
           list.push(data);
         }
       });
-      if (!list.some((a) => a.email.toLowerCase() === PRIMARY_SUPERADMIN_EMAIL)) {
-        list.unshift({
-          id: emailToAdminId(PRIMARY_SUPERADMIN_EMAIL),
-          email: PRIMARY_SUPERADMIN_EMAIL,
-          fullName: 'Gleczfalvi (Superadmin Principal)',
-          role: 'superadmin',
-          addedAt: '04.12.2026',
-        });
+      for (const defaultAdmin of getDefaultSuperadmins().reverse()) {
+        if (!list.some((a) => a.email.toLowerCase() === defaultAdmin.email.toLowerCase())) {
+          list.unshift(defaultAdmin);
+        }
       }
       onUpdate(list);
     },
@@ -684,8 +714,9 @@ export async function addSuperadminToDb(
 }
 
 export async function removeSuperadminFromDb(adminId: string, email: string): Promise<void> {
-  if (email.trim().toLowerCase() === PRIMARY_SUPERADMIN_EMAIL) {
-    throw new Error('Superadminul principal (gleczfalvi@gmail.com) nu poate fi eliminat.');
+  const cleanEmail = email.trim().toLowerCase();
+  if (BUILTIN_SUPERADMIN_EMAILS.includes(cleanEmail)) {
+    throw new Error(`Superadminul principal (${cleanEmail}) nu poate fi eliminat.`);
   }
   const path = `admins/${adminId}`;
   try {

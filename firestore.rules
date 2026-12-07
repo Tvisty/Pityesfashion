@@ -29,6 +29,7 @@ service cloud.firestore {
         request.auth.token.email_verified == true &&
         (
           request.auth.token.email == 'gleczfalvi@gmail.com' ||
+          request.auth.token.email == 'miklosalexa96@gmail.com' ||
           exists(/databases/$(database)/documents/admins/$(request.auth.uid))
         );
     }
@@ -230,7 +231,9 @@ service cloud.firestore {
         incoming().id == existing().id &&
         incoming().addedAt == existing().addedAt &&
         incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'role']);
-      allow delete: if isValidId(adminId) && existing().email != 'gleczfalvi@gmail.com';
+      allow delete: if isValidId(adminId) &&
+        existing().email != 'gleczfalvi@gmail.com' &&
+        existing().email != 'miklosalexa96@gmail.com';
     }
   }
 }

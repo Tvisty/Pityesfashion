@@ -34,11 +34,12 @@ import { ProductFocusModal } from './components/ProductFocusModal';
 import { CartDrawer, PENDING_STRIPE_ORDER_KEY } from './components/CartDrawer';
 import { AdminDashboard } from './components/AdminDashboard';
 import { CustomerAccountModal } from './components/CustomerAccountModal';
+import { PolicyModal, PolicySection } from './components/PolicyModal';
+import { ContactModal } from './components/ContactModal';
 import {
   CustomerProfile,
   SuperadminRecord,
-  PRIMARY_SUPERADMIN_EMAIL,
-  emailToAdminId,
+  getDefaultSuperadmins,
   isSuperadminEmail,
   ensureInitialFirestoreData,
   subscribeToProductsInventory,
@@ -132,6 +133,8 @@ export default function App() {
   const [cart, setCart] = useState<CartItem[]>(loadInitialCart);
   const [isCartOpen, setIsCartOpen] = useState<boolean>(false);
   const [isAccountOpen, setIsAccountOpen] = useState<boolean>(false);
+  const [policyModalSection, setPolicyModalSection] = useState<PolicySection | null>(null);
+  const [isContactOpen, setIsContactOpen] = useState<boolean>(false);
   const [customerProfile, setCustomerProfile] = useState<CustomerProfile | null>(() => {
     try {
       const raw = localStorage.getItem(STORAGE_CUSTOMER_KEY);
@@ -140,15 +143,9 @@ export default function App() {
       return null;
     }
   });
-  const [superadmins, setSuperadmins] = useState<SuperadminRecord[]>([
-    {
-      id: emailToAdminId(PRIMARY_SUPERADMIN_EMAIL),
-      email: PRIMARY_SUPERADMIN_EMAIL,
-      fullName: 'Gleczfalvi (Superadmin Principal)',
-      role: 'superadmin',
-      addedAt: '04.12.2026',
-    },
-  ]);
+  const [superadmins, setSuperadmins] = useState<SuperadminRecord[]>(() =>
+    getDefaultSuperadmins()
+  );
   const [heroImgError, setHeroImgError] = useState<boolean>(false);
   const [externalConfirmedOrder, setExternalConfirmedOrder] = useState<OrderRecord | null>(null);
 
@@ -568,7 +565,7 @@ export default function App() {
             {/* Zone 2: Category Nav Links */}
             <nav
               aria-label="Navigare principală"
-              className="hidden md:flex items-center gap-8 text-xs uppercase tracking-wider font-semibold text-[#575551]"
+              className="hidden md:flex items-center gap-6 lg:gap-8 text-xs uppercase tracking-wider font-semibold text-[#575551]"
             >
               {visibleCategoryCounts['paltoane-barbati'] > 0 && (
                 <a
@@ -630,6 +627,13 @@ export default function App() {
                   Toate Modelele
                 </a>
               )}
+              <button
+                type="button"
+                onClick={() => setIsContactOpen(true)}
+                className="hover:text-[#141413] transition-colors whitespace-nowrap shrink-0 uppercase cursor-pointer"
+              >
+                Contact
+              </button>
             </nav>
 
             {/* Zone 3: Contul Meu (Optional Login / Order Tracking) + Refined Boutique Coș Button */}
@@ -1098,16 +1102,48 @@ export default function App() {
               </ul>
             </div>
 
-            {/* Column 3: Mărimi & Livrare */}
+            {/* Column 3: Informații Utile & Servicii */}
             <div className="lg:col-span-3 space-y-3">
               <h3 className="font-mono text-xs font-bold uppercase tracking-widest text-[#141413]">
-                Ghid & Servicii
+                Informații Utile
               </h3>
               <ul className="space-y-2.5 text-sm text-[#575551]">
-                <li>Grilă completă de mărimi (din 2 în 2)</li>
-                <li>Vizualizare Față / Spate & Zoom Detaliu</li>
-                <li>Livrare în Husă Sartorială PIT YES</li>
-                <li>Plată cu Cardul sau Ramburs la Livrare</li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => setPolicyModalSection('livrare-plata')}
+                    className="hover:text-[#D91C24] transition-colors cursor-pointer text-left"
+                  >
+                    Livrare și Plată
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => setPolicyModalSection('retur')}
+                    className="hover:text-[#D91C24] transition-colors cursor-pointer text-left"
+                  >
+                    Politica de Retur
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => setPolicyModalSection('confidentialitate')}
+                    className="hover:text-[#D91C24] transition-colors cursor-pointer text-left"
+                  >
+                    Politică de Confidențialitate
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => setIsContactOpen(true)}
+                    className="hover:text-[#D91C24] transition-colors cursor-pointer text-left"
+                  >
+                    Contact & Date Firmă
+                  </button>
+                </li>
               </ul>
             </div>
 
@@ -1116,9 +1152,24 @@ export default function App() {
               <h3 className="font-mono text-xs font-bold uppercase tracking-widest text-[#141413]">
                 Comenzi & Contact
               </h3>
-              <div className="space-y-2 text-sm text-[#575551]">
+              <div className="space-y-1.5 text-sm text-[#575551]">
                 <p>Luni – Vineri: 09:00 – 18:00</p>
-                <p className="font-mono text-[#141413] font-semibold">contact@pityes.ro</p>
+                <p>
+                  <a
+                    href="tel:0749297331"
+                    className="font-mono text-[#141413] hover:text-[#D91C24] transition-colors"
+                  >
+                    0749297331
+                  </a>
+                </p>
+                <p>
+                  <a
+                    href="mailto:miklosalexa96@gmail.com"
+                    className="text-[#141413] hover:text-[#D91C24] transition-colors break-all"
+                  >
+                    miklosalexa96@gmail.com
+                  </a>
+                </p>
               </div>
               <div className="pt-2">
                 <button
@@ -1146,9 +1197,37 @@ export default function App() {
               >
                 ©
               </button>
-              <span>{new Date().getFullYear()} PIT YES FASHION. Toate drepturile rezervate.</span>
+              <span>{new Date().getFullYear()} PIT YES FASHION S.R.L. Toate drepturile rezervate.</span>
             </div>
-            <div className="flex items-center gap-6">
+            <div className="flex flex-wrap items-center justify-center gap-4 sm:gap-6">
+              <button
+                type="button"
+                onClick={() => setPolicyModalSection('livrare-plata')}
+                className="hover:text-[#141413] transition-colors cursor-pointer"
+              >
+                Livrare și Plată
+              </button>
+              <button
+                type="button"
+                onClick={() => setPolicyModalSection('retur')}
+                className="hover:text-[#141413] transition-colors cursor-pointer"
+              >
+                Politica de Retur
+              </button>
+              <button
+                type="button"
+                onClick={() => setPolicyModalSection('confidentialitate')}
+                className="hover:text-[#141413] transition-colors cursor-pointer"
+              >
+                Politică de Confidențialitate
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsContactOpen(true)}
+                className="hover:text-[#141413] transition-colors cursor-pointer"
+              >
+                Contact
+              </button>
               <a
                 href="#top"
                 className="hover:text-[#141413] transition-colors font-semibold"
@@ -1204,6 +1283,31 @@ export default function App() {
             onOpenAdminDashboard={() => {
               setIsAccountOpen(false);
               setIsAdminOpen(true);
+            }}
+          />
+        )}
+      </AnimatePresence>
+
+      {/* INFORMAȚII UTILE: LIVRARE, PLATĂ, RETUR & CONFIDENȚIALITATE MODAL */}
+      <AnimatePresence>
+        {policyModalSection && (
+          <PolicyModal
+            key="policy-modal"
+            initialSection={policyModalSection}
+            onClose={() => setPolicyModalSection(null)}
+          />
+        )}
+      </AnimatePresence>
+
+      {/* CONTACT & DATE FIRMĂ PAGE MODAL */}
+      <AnimatePresence>
+        {isContactOpen && (
+          <ContactModal
+            key="contact-modal"
+            onClose={() => setIsContactOpen(false)}
+            onOpenPolicy={(section) => {
+              setIsContactOpen(false);
+              setPolicyModalSection(section);
             }}
           />
         )}
