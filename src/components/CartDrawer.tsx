@@ -356,6 +356,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
         sizeLabel: item.sizeLabel,
         quantity: item.quantity,
         priceRon: item.priceRon,
+        colorId: item.color.id,
         colorName: item.color.name,
         colorHex: item.color.fabricHex,
       })),
@@ -419,6 +420,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
           sizeLabel: item.sizeLabel,
           quantity: item.quantity,
           priceRon: item.priceRon,
+          colorId: item.color.id,
           colorName: item.color.name,
           colorHex: item.color.fabricHex,
         }))
@@ -462,6 +464,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
             productId: item.productId,
             sizeCode: item.sizeCode,
             quantity: item.quantity,
+            colorId: item.color.id,
             colorName: item.color.name,
           })),
         }),
@@ -720,12 +723,14 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                           const availableStock = getAvailableStockForSize(
                             products,
                             item.productId,
-                            item.sizeCode
+                            item.sizeCode,
+                            item.color.id
                           );
                           const totalInCartForSize = getCartQuantityForProductSize(
                             items,
                             item.productId,
-                            item.sizeCode
+                            item.sizeCode,
+                            item.color.id
                           );
                           const isAtStockLimit =
                             availableStock <= 0 || totalInCartForSize >= availableStock;

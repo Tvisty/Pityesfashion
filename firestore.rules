@@ -37,7 +37,7 @@ service cloud.firestore {
     // Validation Blueprint: ProductInventory (/products/{productId})
     function isValidProduct(data) {
       return data.keys().hasAll(['id', 'priceRon', 'sizes', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'priceRon', 'sizes', 'updatedAt', 'isActive', 'hiddenColorIds']) &&
+        data.keys().hasOnly(['id', 'priceRon', 'sizes', 'colorSizes', 'updatedAt', 'isActive', 'hiddenColorIds']) &&
         data.id is string &&
         data.id.size() >= 1 &&
         data.id.size() <= 64 &&
@@ -49,6 +49,7 @@ service cloud.firestore {
         data.sizes.size() >= 1 &&
         data.sizes.size() <= 20 &&
         data.sizes[0] is map &&
+        (!('colorSizes' in data) || (data.colorSizes is map && data.colorSizes.size() <= 20)) &&
         data.updatedAt is string &&
         data.updatedAt.size() >= 1 &&
         data.updatedAt.size() <= 64 &&
@@ -188,7 +189,7 @@ service cloud.firestore {
         incoming().id == existing().id &&
         (
           isAdmin() ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['priceRon', 'sizes', 'updatedAt', 'isActive', 'hiddenColorIds'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['priceRon', 'sizes', 'colorSizes', 'updatedAt', 'isActive', 'hiddenColorIds'])
         );
       allow delete: if isValidId(productId) && isAdmin();
     }

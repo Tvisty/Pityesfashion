@@ -97,13 +97,21 @@ async function resolveAuthoritativeProductState(
 ): Promise<{
   priceRon: number;
   isActive: boolean;
+  hiddenColorIds: Set<string>;
   sizeStockByCode: Record<string, number> | null;
+  colorSizeStock: Record<string, Record<string, number>> | null;
 } | null> {
   const catalogItem = PRODUCTS.find((p) => p.id === productId);
   if (!catalogItem) return null;
 
   if (!FIREBASE_CONFIG) {
-    return { priceRon: catalogItem.priceRon, isActive: true, sizeStockByCode: null };
+    return {
+      priceRon: catalogItem.priceRon,
+      isActive: true,
+      hiddenColorIds: new Set(),
+      sizeStockByCode: null,
+      colorSizeStock: null,
+    };
   }
 
   try {
@@ -117,26 +125,77 @@ async function resolveAuthoritativeProductState(
     const res = await fetch(firestoreUrl, { signal: controller.signal });
     clearTimeout(timer);
 
-    if (!res.ok) return { priceRon: catalogItem.priceRon, isActive: true, sizeStockByCode: null };
+    if (!res.ok) {
+      return {
+        priceRon: catalogItem.priceRon,
+        isActive: true,
+        hiddenColorIds: new Set(),
+        sizeStockByCode: null,
+        colorSizeStock: null,
+      };
+    }
+
+    type FirestoreSizeArray = {
+      arrayValue?: {
+        values?: Array<{
+          mapValue?: {
+            fields?: {
+              code?: { stringValue?: string };
+              stock?: { integerValue?: string; doubleValue?: number };
+            };
+          };
+        }>;
+      };
+    };
+
     const json = (await res.json()) as {
       fields?: {
         priceRon?: { integerValue?: string; doubleValue?: number };
         isActive?: { booleanValue?: boolean };
-        sizes?: {
+        hiddenColorIds?: {
           arrayValue?: {
-            values?: Array<{
-              mapValue?: {
-                fields?: {
-                  code?: { stringValue?: string };
-                  stock?: { integerValue?: string; doubleValue?: number };
-                };
-              };
-            }>;
+            values?: Array<{ stringValue?: string }>;
+          };
+        };
+        sizes?: FirestoreSizeArray;
+        colorSizes?: {
+          mapValue?: {
+            fields?: Record<string, FirestoreSizeArray>;
           };
         };
       };
     };
+
+    const parseSizesArray = (arr?: FirestoreSizeArray): Record<string, number> | null => {
+      const vals = arr?.arrayValue?.values;
+      if (!Array.isArray(vals) || vals.length === 0) return null;
+      const out: Record<string, number> = {};
+      for (const entry of vals) {
+        const code = entry?.mapValue?.fields?.code?.stringValue;
+        const stockInt = entry?.mapValue?.fields?.stock?.integerValue;
+        const stockNum =
+          typeof stockInt === 'string'
+            ? parseInt(stockInt, 10)
+            : entry?.mapValue?.fields?.stock?.doubleValue;
+        if (code) {
+          out[code] =
+            typeof stockNum === 'number' && Number.isFinite(stockNum)
+              ? Math.max(0, Math.round(stockNum))
+              : 0;
+        }
+      }
+      return out;
+    };
+
     const isActive = json?.fields?.isActive?.booleanValue !== false;
+    const hiddenColorIds = new Set<string>();
+    const rawHidden = json?.fields?.hiddenColorIds?.arrayValue?.values;
+    if (Array.isArray(rawHidden)) {
+      for (const v of rawHidden) {
+        if (typeof v?.stringValue === 'string') hiddenColorIds.add(v.stringValue);
+      }
+    }
+
     const intVal = json?.fields?.priceRon?.integerValue;
     const numVal =
       typeof intVal === 'string'
@@ -148,29 +207,35 @@ async function resolveAuthoritativeProductState(
         ? Math.round(numVal * 100) / 100
         : catalogItem.priceRon;
 
-    const rawSizes = json?.fields?.sizes?.arrayValue?.values;
-    let sizeStockByCode: Record<string, number> | null = null;
-    if (Array.isArray(rawSizes) && rawSizes.length > 0) {
-      sizeStockByCode = {};
-      for (const entry of rawSizes) {
-        const code = entry?.mapValue?.fields?.code?.stringValue;
-        const stockInt = entry?.mapValue?.fields?.stock?.integerValue;
-        const stockNum =
-          typeof stockInt === 'string'
-            ? parseInt(stockInt, 10)
-            : entry?.mapValue?.fields?.stock?.doubleValue;
-        if (code) {
-          sizeStockByCode[code] =
-            typeof stockNum === 'number' && Number.isFinite(stockNum)
-              ? Math.max(0, Math.round(stockNum))
-              : 0;
+    const sizeStockByCode = parseSizesArray(json?.fields?.sizes);
+
+    let colorSizeStock: Record<string, Record<string, number>> | null = null;
+    const rawColorFields = json?.fields?.colorSizes?.mapValue?.fields;
+    if (rawColorFields && typeof rawColorFields === 'object') {
+      const entries = Object.entries(rawColorFields);
+      if (entries.length > 0) {
+        colorSizeStock = {};
+        for (const [cid, sizeArr] of entries) {
+          const parsed = parseSizesArray(sizeArr);
+          if (parsed) {
+            colorSizeStock[cid] = parsed;
+          }
+        }
+        if (Object.keys(colorSizeStock).length === 0) {
+          colorSizeStock = null;
         }
       }
     }
 
-    return { priceRon, isActive, sizeStockByCode };
+    return { priceRon, isActive, hiddenColorIds, sizeStockByCode, colorSizeStock };
   } catch {
-    return { priceRon: catalogItem.priceRon, isActive: true, sizeStockByCode: null };
+    return {
+      priceRon: catalogItem.priceRon,
+      isActive: true,
+      hiddenColorIds: new Set(),
+      sizeStockByCode: null,
+      colorSizeStock: null,
+    };
   }
 }
 
@@ -195,10 +260,16 @@ async function computeAuthoritativeTotals(itemsRaw: unknown): Promise<{
 
   let subtotalRon = 0;
   const validatedItems: CartLineInput[] = [];
-  const cumulativeBySize = new Map<string, number>();
+  const cumulativeByVariant = new Map<string, number>();
   const productStateCache = new Map<
     string,
-    { priceRon: number; isActive: boolean; sizeStockByCode: Record<string, number> | null } | null
+    {
+      priceRon: number;
+      isActive: boolean;
+      hiddenColorIds: Set<string>;
+      sizeStockByCode: Record<string, number> | null;
+      colorSizeStock: Record<string, Record<string, number>> | null;
+    } | null
   >();
 
   for (const rawItem of itemsRaw) {
@@ -279,16 +350,46 @@ async function computeAuthoritativeTotals(itemsRaw: unknown): Promise<{
       };
     }
 
-    if (productState.sizeStockByCode) {
-      const available = productState.sizeStockByCode[sizeCode] ?? 0;
-      const sizeKey = `${productId}::${sizeCode}`;
-      const nextCumulative = (cumulativeBySize.get(sizeKey) ?? 0) + quantity;
-      cumulativeBySize.set(sizeKey, nextCumulative);
+    const rawColorId = typeof record.colorId === 'string' ? record.colorId.trim().slice(0, 64) : '';
+    const rawColorName = typeof record.colorName === 'string' ? record.colorName.trim().slice(0, 40) : '';
+    const matchedColor =
+      catalogItem?.colors.find((c) => rawColorId && c.id === rawColorId) ||
+      catalogItem?.colors.find(
+        (c) => rawColorName && c.name.trim().toLowerCase() === rawColorName.toLowerCase()
+      ) ||
+      catalogItem?.colors[0];
+    const resolvedColorId = matchedColor?.id || rawColorId || 'default';
+    const resolvedColorLabel = matchedColor?.name || rawColorName || '';
+
+    if (productState.hiddenColorIds.has(resolvedColorId)) {
+      return {
+        valid: false,
+        error: `Modelul "${catalogItem?.name || productId}" (${resolvedColorLabel}) nu mai este disponibil momentan.`,
+        subtotalRon: 0,
+        shippingRon: 0,
+        totalRon: 0,
+        validatedItems: [],
+      };
+    }
+
+    const stockTable = productState.colorSizeStock
+      ? productState.colorSizeStock[resolvedColorId] || {}
+      : productState.sizeStockByCode;
+
+    if (stockTable) {
+      const available = stockTable[sizeCode] ?? 0;
+      const variantKey = `${productId}::${resolvedColorId}::${sizeCode}`;
+      const nextCumulative = (cumulativeByVariant.get(variantKey) ?? 0) + quantity;
+      cumulativeByVariant.set(variantKey, nextCumulative);
+
+      const variantLabel = resolvedColorLabel
+        ? `${resolvedColorLabel}, mărimea ${sizeCode}`
+        : `mărimea ${sizeCode}`;
 
       if (available <= 0) {
         return {
           valid: false,
-          error: `Modelul "${catalogItem?.name || productId}" (mărimea ${sizeCode}) are stoc epuizat și nu poate fi comandat.`,
+          error: `Modelul "${catalogItem?.name || productId}" (${variantLabel}) are stoc epuizat și nu poate fi comandat.`,
           subtotalRon: 0,
           shippingRon: 0,
           totalRon: 0,
@@ -298,7 +399,7 @@ async function computeAuthoritativeTotals(itemsRaw: unknown): Promise<{
       if (nextCumulative > available) {
         return {
           valid: false,
-          error: `Stoc insuficient pentru "${catalogItem?.name || productId}" (mărimea ${sizeCode}): mai sunt disponibile doar ${available} buc.`,
+          error: `Stoc insuficient pentru "${catalogItem?.name || productId}" (${variantLabel}): mai sunt disponibile doar ${available} buc.`,
           subtotalRon: 0,
           shippingRon: 0,
           totalRon: 0,

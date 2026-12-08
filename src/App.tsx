@@ -30,6 +30,10 @@ import {
   toggleProductColorVisibility,
   isSizeOrderable,
   getTotalProductStock,
+  getTotalStockForColor,
+  getSizesForColor,
+  normalizeSizeArray,
+  aggregateSizesFromColorSizes,
   reconcileCartWithProducts,
   roundRon,
 } from './utils/shopLogic';
@@ -61,6 +65,34 @@ const STORAGE_ORDERS_KEY = 'pityes_orders_v1';
 const STORAGE_CUSTOMER_KEY = 'pityes_customer_v1';
 const STORAGE_CART_KEY = 'pityes_cart_v1';
 
+function mergeProductColorSizes(
+  templateProd: ProductItem,
+  rawSizes?: SizeOption[] | null,
+  rawColorSizes?: Record<string, SizeOption[]> | null
+): { sizes: SizeOption[]; colorSizes: Record<string, SizeOption[]> } {
+  const hasExplicitColorMap =
+    rawColorSizes &&
+    typeof rawColorSizes === 'object' &&
+    Object.keys(rawColorSizes).length > 0;
+
+  const fallbackSizes = normalizeSizeArray(templateProd.sizes, rawSizes);
+  const colorSizes: Record<string, SizeOption[]> = {};
+  for (const color of templateProd.colors) {
+    if (hasExplicitColorMap) {
+      colorSizes[color.id] = normalizeSizeArray(templateProd.sizes, rawColorSizes[color.id]);
+    } else {
+      colorSizes[color.id] = fallbackSizes.map((s) => ({ ...s }));
+    }
+  }
+
+  const aggregated = aggregateSizesFromColorSizes(
+    templateProd.sizes,
+    colorSizes,
+    templateProd.colors.map((c) => c.id)
+  );
+  return { sizes: aggregated, colorSizes };
+}
+
 function loadInitialProducts(): ProductItem[] {
   try {
     const raw = localStorage.getItem(STORAGE_PRODUCTS_KEY);
@@ -70,6 +102,11 @@ function loadInitialProducts(): ProductItem[] {
     return PRODUCTS.map((defaultProd) => {
       const savedProd = parsed.find((p) => p.id === defaultProd.id);
       if (!savedProd) return defaultProd;
+      const merged = mergeProductColorSizes(
+        defaultProd,
+        savedProd.sizes,
+        savedProd.colorSizes
+      );
       return {
         ...defaultProd,
         priceRon: typeof savedProd.priceRon === 'number' ? savedProd.priceRon : defaultProd.priceRon,
@@ -77,19 +114,8 @@ function loadInitialProducts(): ProductItem[] {
         hiddenColorIds: Array.isArray(savedProd.hiddenColorIds)
           ? savedProd.hiddenColorIds.filter((id): id is string => typeof id === 'string')
           : [],
-        sizes: defaultProd.sizes.map((defaultSz) => {
-          const savedSz = savedProd.sizes?.find((s) => s.code === defaultSz.code);
-          if (!savedSz) return defaultSz;
-          const stock =
-            typeof savedSz.stock === 'number'
-              ? Math.max(0, Math.round(savedSz.stock))
-              : defaultSz.stock;
-          return {
-            ...defaultSz,
-            stock,
-            inStock: stock > 0,
-          };
-        }),
+        sizes: merged.sizes,
+        colorSizes: merged.colorSizes,
       };
     });
   } catch {
@@ -179,6 +205,7 @@ export default function App() {
         const nextProducts = prevProducts.map((prod) => {
           const remote = inventoryById[prod.id];
           if (!remote) return prod;
+          const merged = mergeProductColorSizes(prod, remote.sizes, remote.colorSizes);
           return {
             ...prod,
             priceRon: typeof remote.priceRon === 'number' ? remote.priceRon : prod.priceRon,
@@ -186,19 +213,8 @@ export default function App() {
             hiddenColorIds: Array.isArray(remote.hiddenColorIds)
               ? remote.hiddenColorIds.filter((id): id is string => typeof id === 'string')
               : [],
-            sizes: prod.sizes.map((sz) => {
-              const remoteSz = remote.sizes?.find((s) => s.code === sz.code);
-              if (!remoteSz) return sz;
-              const stock =
-                typeof remoteSz.stock === 'number'
-                  ? Math.max(0, Math.round(remoteSz.stock))
-                  : sz.stock;
-              return {
-                ...sz,
-                stock,
-                inStock: stock > 0,
-              };
-            }),
+            sizes: merged.sizes,
+            colorSizes: merged.colorSizes,
           };
         });
         mergedProductsSnapshot = nextProducts;
@@ -383,7 +399,8 @@ export default function App() {
   };
 
   const handleAddToCart = (product: ProductItem, color: ColorVariant, size: SizeOption) => {
-    const liveSize = product.sizes.find((s) => s.code === size.code) ?? size;
+    const colorSizes = getSizesForColor(product, color.id);
+    const liveSize = colorSizes.find((s) => s.code === size.code) ?? size;
     if (!isSizeOrderable(liveSize)) return;
     setCart((prev) => addToCartList(prev, product, color, liveSize, 1));
     setIsCartOpen(true);
@@ -427,8 +444,19 @@ export default function App() {
     );
   };
 
-  const handleAdminUpdateSizeStock = (productId: string, sizeCode: string, newStock: number) => {
-    const updatedProducts = updateProductSizeStock(products, productId, sizeCode, newStock);
+  const handleAdminUpdateSizeStock = (
+    productId: string,
+    sizeCode: string,
+    newStock: number,
+    colorId: string
+  ) => {
+    const updatedProducts = updateProductSizeStock(
+      products,
+      productId,
+      sizeCode,
+      newStock,
+      colorId
+    );
     setProducts(updatedProducts);
     const target = updatedProducts.find((p) => p.id === productId);
     if (target) {
@@ -436,8 +464,17 @@ export default function App() {
     }
   };
 
-  const handleAdminSetAllSizesStock = (productId: string, newStock: number) => {
-    const updatedProducts = setAllSizesStockForProduct(products, productId, newStock);
+  const handleAdminSetAllSizesStock = (
+    productId: string,
+    newStock: number,
+    colorId?: string
+  ) => {
+    const updatedProducts = setAllSizesStockForProduct(
+      products,
+      productId,
+      newStock,
+      colorId
+    );
     setProducts(updatedProducts);
     const target = updatedProducts.find((p) => p.id === productId);
     if (target) {
@@ -448,9 +485,16 @@ export default function App() {
   const handleAdminSetSizeAvailability = (
     productId: string,
     sizeCode: string,
-    inStock: boolean
+    inStock: boolean,
+    colorId: string
   ) => {
-    const updatedProducts = setProductSizeAvailability(products, productId, sizeCode, inStock);
+    const updatedProducts = setProductSizeAvailability(
+      products,
+      productId,
+      sizeCode,
+      inStock,
+      colorId
+    );
     setProducts(updatedProducts);
     const target = updatedProducts.find((p) => p.id === productId);
     if (target) {
@@ -458,8 +502,14 @@ export default function App() {
     }
   };
 
-  const handleAdminSetAllSizesAvailable = (productId: string) => {
-    const updatedProducts = setAllSizesAvailabilityForProduct(products, productId, true, true);
+  const handleAdminSetAllSizesAvailable = (productId: string, colorId?: string) => {
+    const updatedProducts = setAllSizesAvailabilityForProduct(
+      products,
+      productId,
+      true,
+      true,
+      colorId
+    );
     setProducts(updatedProducts);
     const target = updatedProducts.find((p) => p.id === productId);
     if (target) {
@@ -942,7 +992,7 @@ export default function App() {
                     <div className="pt-2.5 sm:pt-3 border-t border-[#141413]/12 flex flex-col gap-1">
                       <div className="flex items-center justify-between text-[10px] sm:text-xs text-[#575551] gap-1">
                         <span className="font-mono tabular-nums truncate">
-                          {getTotalProductStock(product) === 0 ? (
+                          {getTotalStockForColor(product, activeColor.id) === 0 ? (
                             <span className="text-[#D91C24] font-semibold">Stoc epuizat</span>
                           ) : (
                             `Mărimi ${product.sizeRangeLabel}`

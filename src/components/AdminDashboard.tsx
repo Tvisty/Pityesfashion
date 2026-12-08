@@ -32,6 +32,8 @@ import {
   filterProductsByCategory,
   formatRon,
   getTotalProductStock,
+  getTotalStockForColor,
+  getSizesForColor,
   getVisibleColorsForProduct,
   isProductVisibleToCustomers,
   isSizeOrderable,
@@ -54,10 +56,10 @@ interface AdminDashboardProps {
   onCustomerChange: (profile: CustomerProfile | null) => void;
   onClose: () => void;
   onUpdatePrice: (productId: string, newPriceRon: number) => void;
-  onUpdateSizeStock: (productId: string, sizeCode: string, newStock: number) => void;
-  onSetAllSizesStock: (productId: string, newStock: number) => void;
-  onSetSizeAvailability: (productId: string, sizeCode: string, inStock: boolean) => void;
-  onSetAllSizesAvailable: (productId: string) => void;
+  onUpdateSizeStock: (productId: string, sizeCode: string, newStock: number, colorId: string) => void;
+  onSetAllSizesStock: (productId: string, newStock: number, colorId?: string) => void;
+  onSetSizeAvailability: (productId: string, sizeCode: string, inStock: boolean, colorId: string) => void;
+  onSetAllSizesAvailable: (productId: string, colorId?: string) => void;
   onToggleProductActive: (productId: string, isActive: boolean) => void;
   onSetCategoryProductsActive: (category: GarmentCategory, isActive: boolean) => void;
   onToggleColorVisibility: (productId: string, colorId: string) => void;
@@ -121,6 +123,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [orderStatusFilter, setOrderStatusFilter] = useState<OrderStatus | 'toate'>('toate');
   const [priceInputs, setPriceInputs] = useState<Record<string, string>>({});
   const [savedNoticeId, setSavedNoticeId] = useState<string | null>(null);
+  const [selectedColorByProduct, setSelectedColorByProduct] = useState<Record<string, string>>({});
 
   // Superadmin Login state
   const [loginEmail, setLoginEmail] = useState<string>('');
@@ -139,7 +142,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     const newOrdersCount = orders.filter((o) => o.status === 'noua').length;
     const totalStockPieces = products.reduce((acc, p) => acc + getTotalProductStock(p), 0);
     const outOfStockSizesCount = products.reduce(
-      (acc, p) => acc + p.sizes.filter((s) => !s.inStock).length,
+      (acc, p) =>
+        acc +
+        p.colors.reduce(
+          (cAcc, c) =>
+            cAcc + getSizesForColor(p, c.id).filter((s) => !isSizeOrderable(s)).length,
+          0
+        ),
       0
     );
     const activeModelsCount = products.filter((p) => isProductVisibleToCustomers(p)).length;
@@ -936,7 +945,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <div className="space-y-5">
               {filteredProducts.map((product) => {
                 const totalStock = getTotalProductStock(product);
-                const outOfStockCount = product.sizes.filter((s) => !isSizeOrderable(s)).length;
+                const selectedColorId =
+                  selectedColorByProduct[product.id] &&
+                  product.colors.some((c) => c.id === selectedColorByProduct[product.id])
+                    ? selectedColorByProduct[product.id]
+                    : product.colors[0].id;
+                const activeAdminColor =
+                  product.colors.find((c) => c.id === selectedColorId) || product.colors[0];
+                const activeColorSizes = getSizesForColor(product, activeAdminColor.id);
+                const activeColorTotalStock = getTotalStockForColor(product, activeAdminColor.id);
+                const outOfStockCount = activeColorSizes.filter((s) => !isSizeOrderable(s)).length;
                 const isModelActive = product.isActive !== false;
                 const visibleColors = getVisibleColorsForProduct(product);
                 const isVisibleToClients = isProductVisibleToCustomers(product);
@@ -965,7 +983,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         >
                           <GarmentHangerSvg
                             style={product.style}
-                            color={product.colors[0]}
+                            color={activeAdminColor}
                             side="fata"
                             showHangerHook={false}
                             className="w-full h-full"
@@ -1038,16 +1056,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           </div>
                           <div className="flex flex-wrap items-center gap-3 pt-0.5 text-xs">
                             <span className="font-semibold text-[#141413]">
-                              Stoc total: <strong>{totalStock} buc.</strong>
+                              Stoc total model: <strong>{totalStock} buc.</strong>
                             </span>
+                            {product.colors.length > 1 && (
+                              <span className="text-[#575551]">
+                                · Culoarea {activeAdminColor.name}:{' '}
+                                <strong className="text-[#141413]">
+                                  {activeColorTotalStock} buc.
+                                </strong>
+                              </span>
+                            )}
                             {outOfStockCount > 0 ? (
                               <span className="inline-flex items-center gap-1 text-[#D91C24] font-bold">
                                 <AlertTriangle className="w-3.5 h-3.5" />
-                                <span>{outOfStockCount} mărimi epuizate</span>
+                                <span>
+                                  {outOfStockCount} mărimi epuizate ({activeAdminColor.name})
+                                </span>
                               </span>
                             ) : (
                               <span className="text-emerald-800 font-semibold">
-                                Toate mărimile disponibile
+                                Toate mărimile disponibile ({activeAdminColor.name})
                               </span>
                             )}
                           </div>
@@ -1097,36 +1125,49 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           </div>
                         </div>
 
-                        {/* Quick Bulk Stock Buttons */}
+                        {/* Quick Bulk Stock Buttons for Selected Color */}
                         <div className="flex flex-col gap-1.5">
-                          <span className="text-[10px] font-bold uppercase tracking-wider text-[#575551]">
-                            Stoc & Disponibilitate Toate Mărimile
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-[#575551] flex items-center gap-1.5">
+                            <span>Stoc Rapid Culoarea:</span>
+                            <span
+                              className="inline-block w-2.5 h-2.5 rounded-full ring-1 ring-[#141413]/30"
+                              style={{ backgroundColor: activeAdminColor.fabricHex }}
+                            />
+                            <span className="text-[#141413]">{activeAdminColor.name}</span>
                           </span>
                           <div className="flex flex-wrap items-center gap-1.5">
                             <button
                               type="button"
-                              onClick={() => onSetAllSizesStock(product.id, 1)}
+                              onClick={() =>
+                                onSetAllSizesStock(product.id, 1, activeAdminColor.id)
+                              }
                               className="px-3 py-1.5 text-xs font-bold rounded-xl bg-emerald-100 text-emerald-900 hover:bg-emerald-700 hover:text-white transition-colors cursor-pointer whitespace-nowrap"
                             >
                               1 buc. / mărime
                             </button>
                             <button
                               type="button"
-                              onClick={() => onSetAllSizesStock(product.id, 5)}
+                              onClick={() =>
+                                onSetAllSizesStock(product.id, 5, activeAdminColor.id)
+                              }
                               className="px-3 py-1.5 text-xs font-bold rounded-xl bg-[#E2DFD7] hover:bg-[#141413] hover:text-white transition-colors cursor-pointer whitespace-nowrap"
                             >
                               5 buc. / mărime
                             </button>
                             <button
                               type="button"
-                              onClick={() => onSetAllSizesStock(product.id, 10)}
+                              onClick={() =>
+                                onSetAllSizesStock(product.id, 10, activeAdminColor.id)
+                              }
                               className="px-3 py-1.5 text-xs font-bold rounded-xl bg-[#E2DFD7] hover:bg-[#141413] hover:text-white transition-colors cursor-pointer whitespace-nowrap"
                             >
                               10 buc. / mărime
                             </button>
                             <button
                               type="button"
-                              onClick={() => onSetAllSizesStock(product.id, 0)}
+                              onClick={() =>
+                                onSetAllSizesStock(product.id, 0, activeAdminColor.id)
+                              }
                               className="px-3 py-1.5 text-xs font-bold rounded-xl bg-rose-100 text-rose-900 hover:bg-[#D91C24] hover:text-white transition-colors cursor-pointer whitespace-nowrap"
                             >
                               Epuizat (0)
@@ -1136,64 +1177,128 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       </div>
                     </div>
 
-                    {/* Per-Color Visibility Controls (for models with multiple colors) */}
+                    {/* Per-Color Stock Selector Tabs & Visibility Controls */}
                     {product.colors.length > 1 && (
-                      <div className="pb-4 border-b border-[#141413]/10">
-                        <p className="text-xs font-bold uppercase tracking-wider text-[#575551] mb-2.5">
-                          Culori Vizibile Clienților ({visibleColors.length}/{product.colors.length})
-                        </p>
+                      <div className="pb-4 border-b border-[#141413]/10 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <p className="text-xs font-bold uppercase tracking-wider text-[#575551]">
+                            Selectează Culoarea pentru Stocuri ({visibleColors.length}/{product.colors.length} vizibile clienților)
+                          </p>
+                          <span className="text-[11px] text-[#575551]">
+                            Apasă pe o culoare pentru a-i edita stocul · Apasă pe ochi pentru a o ascunde/afișa
+                          </span>
+                        </div>
                         <div className="flex flex-wrap items-center gap-2">
                           {product.colors.map((c) => {
                             const isColorHidden = hiddenColorSet.has(c.id);
+                            const isColorSelected = activeAdminColor.id === c.id;
+                            const colorStockTotal = getTotalStockForColor(product, c.id);
                             return (
-                              <button
+                              <div
                                 key={c.id}
-                                type="button"
-                                onClick={() => onToggleColorVisibility(product.id, c.id)}
-                                aria-pressed={!isColorHidden}
-                                aria-label={
-                                  isColorHidden
-                                    ? `Activează culoarea ${c.name} pentru ${product.name}`
-                                    : `Dezactivează culoarea ${c.name} pentru ${product.name}`
-                                }
-                                className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
-                                  isColorHidden
-                                    ? 'bg-[#E4E1D9] border-dashed border-[#141413]/30 text-[#575551] line-through'
+                                className={`inline-flex items-center rounded-xl border transition-all overflow-hidden ${
+                                  isColorSelected
+                                    ? 'bg-[#141413] text-white border-[#141413] shadow-sm'
+                                    : isColorHidden
+                                    ? 'bg-[#E4E1D9] border-dashed border-[#141413]/30 text-[#575551]'
                                     : 'bg-white border-[#141413]/15 text-[#141413] hover:border-[#141413]'
                                 }`}
                               >
-                                <span
-                                  className={`w-3.5 h-3.5 rounded-full ring-1 ring-[#141413]/25 shrink-0 ${
-                                    isColorHidden ? 'opacity-40' : ''
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setSelectedColorByProduct((prev) => ({
+                                      ...prev,
+                                      [product.id]: c.id,
+                                    }))
+                                  }
+                                  aria-pressed={isColorSelected}
+                                  aria-label={`Editează stocul pentru ${product.name} culoarea ${c.name}`}
+                                  className="inline-flex items-center gap-2 px-3 py-2 text-xs font-bold cursor-pointer"
+                                >
+                                  <span
+                                    className={`w-3.5 h-3.5 rounded-full shrink-0 ${
+                                      isColorSelected
+                                        ? 'ring-2 ring-white'
+                                        : 'ring-1 ring-[#141413]/25'
+                                    } ${isColorHidden ? 'opacity-45' : ''}`}
+                                    style={{ backgroundColor: c.fabricHex }}
+                                  />
+                                  <span className={isColorHidden ? 'line-through opacity-75' : ''}>
+                                    {c.name}
+                                  </span>
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono font-bold tabular-nums ${
+                                      isColorSelected
+                                        ? colorStockTotal === 0
+                                          ? 'bg-rose-500/30 text-rose-200'
+                                          : 'bg-emerald-500/25 text-emerald-200'
+                                        : colorStockTotal === 0
+                                        ? 'bg-rose-100 text-[#D91C24]'
+                                        : 'bg-emerald-100 text-emerald-900'
+                                    }`}
+                                  >
+                                    {colorStockTotal} buc.
+                                  </span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onToggleColorVisibility(product.id, c.id)}
+                                  title={
+                                    isColorHidden
+                                      ? `Arată culoarea ${c.name} clienților`
+                                      : `Ascunde culoarea ${c.name} de clienți`
+                                  }
+                                  aria-label={
+                                    isColorHidden
+                                      ? `Activează culoarea ${c.name} pentru ${product.name}`
+                                      : `Dezactivează culoarea ${c.name} pentru ${product.name}`
+                                  }
+                                  className={`px-2 py-2 border-l transition-colors cursor-pointer ${
+                                    isColorSelected
+                                      ? 'border-white/15 hover:bg-white/10'
+                                      : 'border-[#141413]/10 hover:bg-[#ECEAE3]'
                                   }`}
-                                  style={{ backgroundColor: c.fabricHex }}
-                                />
-                                <span>{c.name}</span>
-                                {isColorHidden ? (
-                                  <EyeOff className="w-3.5 h-3.5 text-[#D91C24]" />
-                                ) : (
-                                  <Eye className="w-3.5 h-3.5 text-emerald-700" />
-                                )}
-                              </button>
+                                >
+                                  {isColorHidden ? (
+                                    <EyeOff className="w-3.5 h-3.5 text-[#D91C24]" />
+                                  ) : (
+                                    <Eye
+                                      className={`w-3.5 h-3.5 ${
+                                        isColorSelected ? 'text-emerald-300' : 'text-emerald-700'
+                                      }`}
+                                    />
+                                  )}
+                                </button>
+                              </div>
                             );
                           })}
                         </div>
                       </div>
                     )}
 
-                    {/* Per-Size Stock Grid (step by 2) */}
+                    {/* Per-Size Stock Grid for the Selected Color (step by 2) */}
                     <div>
-                      <p className="text-xs font-bold uppercase tracking-wider text-[#575551] mb-3">
-                        Stoc pe Mărimi ({product.sizeRangeLabel} · din 2 în 2)
-                      </p>
+                      <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                        <p className="text-xs font-bold uppercase tracking-wider text-[#575551] flex items-center gap-2">
+                          <span>Stoc pe Mărimi ({product.sizeRangeLabel} · din 2 în 2)</span>
+                          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#141413] text-white text-[11px] font-bold normal-case tracking-normal">
+                            <span
+                              className="w-2.5 h-2.5 rounded-full ring-1 ring-white/80"
+                              style={{ backgroundColor: activeAdminColor.fabricHex }}
+                            />
+                            <span>{activeAdminColor.name}</span>
+                          </span>
+                        </p>
+                      </div>
                       <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-9 gap-2.5">
-                        {product.sizes.map((sz) => {
+                        {activeColorSizes.map((sz) => {
                           const stockCount = sz.stock ?? 0;
                           const isOut = !isSizeOrderable(sz);
 
                           return (
                             <div
-                              key={sz.code}
+                              key={`${activeAdminColor.id}-${sz.code}`}
                               className={`p-3 rounded-2xl border transition-all flex flex-col justify-between gap-2 ${
                                 isOut
                                   ? 'bg-rose-50/80 border-rose-300 text-rose-950'
@@ -1222,10 +1327,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                     onUpdateSizeStock(
                                       product.id,
                                       sz.code,
-                                      Math.max(0, stockCount - 1)
+                                      Math.max(0, stockCount - 1),
+                                      activeAdminColor.id
                                     )
                                   }
-                                  aria-label={`Scade stocul pentru ${product.name} mărimea ${sz.label}`}
+                                  aria-label={`Scade stocul pentru ${product.name} ${activeAdminColor.name} mărimea ${sz.label}`}
                                   className="w-7 h-7 rounded-lg bg-[#ECEAE3] hover:bg-[#141413] hover:text-white flex items-center justify-center transition-colors cursor-pointer"
                                 >
                                   <Minus className="w-3 h-3" />
@@ -1234,13 +1340,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 <input
                                   type="number"
                                   min={0}
-                                  aria-label={`Stoc bucăți ${product.name} mărimea ${sz.label}`}
+                                  aria-label={`Stoc bucăți ${product.name} ${activeAdminColor.name} mărimea ${sz.label}`}
                                   value={stockCount}
                                   onChange={(e) =>
                                     onUpdateSizeStock(
                                       product.id,
                                       sz.code,
-                                      Math.max(0, parseInt(e.target.value, 10) || 0)
+                                      Math.max(0, parseInt(e.target.value, 10) || 0),
+                                      activeAdminColor.id
                                     )
                                   }
                                   className="w-11 text-center text-sm font-bold tabular-nums bg-transparent focus:outline-none"
@@ -1249,9 +1356,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 <button
                                   type="button"
                                   onClick={() =>
-                                    onUpdateSizeStock(product.id, sz.code, stockCount + 1)
+                                    onUpdateSizeStock(
+                                      product.id,
+                                      sz.code,
+                                      stockCount + 1,
+                                      activeAdminColor.id
+                                    )
                                   }
-                                  aria-label={`Crește stocul pentru ${product.name} mărimea ${sz.label}`}
+                                  aria-label={`Crește stocul pentru ${product.name} ${activeAdminColor.name} mărimea ${sz.label}`}
                                   className="w-7 h-7 rounded-lg bg-[#ECEAE3] hover:bg-[#141413] hover:text-white flex items-center justify-center transition-colors cursor-pointer"
                                 >
                                   <Plus className="w-3 h-3" />
@@ -1262,7 +1374,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 <button
                                   type="button"
                                   onClick={() =>
-                                    onSetSizeAvailability(product.id, sz.code, isOut)
+                                    onSetSizeAvailability(
+                                      product.id,
+                                      sz.code,
+                                      isOut,
+                                      activeAdminColor.id
+                                    )
                                   }
                                   title={
                                     isOut

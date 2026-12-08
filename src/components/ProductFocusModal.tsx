@@ -10,6 +10,8 @@ import {
   formatRon,
   isSizeOrderable,
   getCartQuantityForProductSize,
+  getSizesForColor,
+  getTotalStockForColor,
 } from '../utils/shopLogic';
 import { GarmentHangerSvg } from './GarmentHangerSvg';
 
@@ -33,20 +35,22 @@ export const ProductFocusModal: React.FC<ProductFocusModalProps> = ({
   onAddToCart,
 }) => {
   const modalScrollRef = useRef<HTMLDivElement>(null);
-  const firstAvailableSize =
-    product.sizes.find((s) => isSizeOrderable(s)) || product.sizes[0];
   const [selectedColor, setSelectedColor] = useState<ColorVariant>(
     initialColor || product.colors[0]
   );
+  const activeColorSizes = getSizesForColor(product, selectedColor?.id);
+  const firstAvailableSize =
+    activeColorSizes.find((s) => isSizeOrderable(s)) || activeColorSizes[0];
   const [selectedSize, setSelectedSize] = useState<SizeOption>(firstAvailableSize);
   const [viewSide, setViewSide] = useState<GarmentViewSide>('fata');
   const [isExtraZoomed, setIsExtraZoomed] = useState<boolean>(false);
   const [justAdded, setJustAdded] = useState(false);
 
   useEffect(() => {
-    setSelectedColor(initialColor || product.colors[0]);
-    const available =
-      product.sizes.find((s) => isSizeOrderable(s)) || product.sizes[0];
+    const nextColor = initialColor || product.colors[0];
+    setSelectedColor(nextColor);
+    const nextSizes = getSizesForColor(product, nextColor?.id);
+    const available = nextSizes.find((s) => isSizeOrderable(s)) || nextSizes[0];
     setSelectedSize(available);
     setViewSide('fata');
     setIsExtraZoomed(false);
@@ -54,14 +58,19 @@ export const ProductFocusModal: React.FC<ProductFocusModalProps> = ({
     if (modalScrollRef.current) {
       modalScrollRef.current.scrollTop = 0;
     }
-  }, [product, initialColor]);
+  }, [product.id, initialColor?.id]);
 
+  // Keep selectedSize in sync when switching color or when live stock updates
   useEffect(() => {
-    const updatedSelected = product.sizes.find((s) => s.code === selectedSize.code);
-    if (updatedSelected) {
-      setSelectedSize(updatedSelected);
+    const colorSizes = getSizesForColor(product, selectedColor?.id);
+    const sameSize = colorSizes.find((s) => s.code === selectedSize?.code);
+    if (sameSize && isSizeOrderable(sameSize)) {
+      setSelectedSize(sameSize);
+    } else {
+      const firstAvail = colorSizes.find((s) => isSizeOrderable(s)) || sameSize || colorSizes[0];
+      if (firstAvail) setSelectedSize(firstAvail);
     }
-  }, [product.sizes, selectedSize.code]);
+  }, [product, selectedColor?.id, selectedSize?.code]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -73,10 +82,10 @@ export const ProductFocusModal: React.FC<ProductFocusModalProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [onClose, onNavigate]);
 
-  const hasAnyOrderableSize = product.sizes.some((s) => isSizeOrderable(s));
+  const hasAnyOrderableSize = activeColorSizes.some((s) => isSizeOrderable(s));
   const isSelectedSizeAvailable = isSizeOrderable(selectedSize);
   const inCartForSelectedSize = selectedSize
-    ? getCartQuantityForProductSize(cartItems, product.id, selectedSize.code)
+    ? getCartQuantityForProductSize(cartItems, product.id, selectedSize.code, selectedColor?.id)
     : 0;
   const remainingCanAdd = isSelectedSizeAvailable
     ? Math.max(0, selectedSize.stock - inCartForSelectedSize)
@@ -267,7 +276,7 @@ export const ProductFocusModal: React.FC<ProductFocusModalProps> = ({
                               <th
                                 key={szCode}
                                 onClick={() => {
-                                  const match = product.sizes.find(
+                                  const match = activeColorSizes.find(
                                     (s) => s.code === szCode && isSizeOrderable(s)
                                   );
                                   if (match) setSelectedSize(match);
@@ -483,16 +492,19 @@ export const ProductFocusModal: React.FC<ProductFocusModalProps> = ({
                 >
                   {product.colors.map((colorObj) => {
                     const isColorSelected = selectedColor.id === colorObj.id;
+                    const colorStock = getTotalStockForColor(product, colorObj.id);
                     return (
                       <button
                         key={colorObj.id}
                         type="button"
                         onClick={() => setSelectedColor(colorObj)}
-                        aria-label={`Culoare ${colorObj.name}`}
+                        aria-label={`Culoare ${colorObj.name}${colorStock === 0 ? ' (Stoc epuizat)' : ''}`}
                         aria-pressed={isColorSelected}
                         className={`inline-flex items-center gap-2 pl-1.5 sm:pl-2 pr-3 sm:pr-4 py-1.5 sm:py-2 rounded-full border transition-all cursor-pointer ${
                           isColorSelected
                             ? 'bg-[#141413] text-white border-[#141413] shadow-sm'
+                            : colorStock === 0
+                            ? 'bg-[#EAE7DF] text-[#575551] border-[#141413]/12 hover:border-[#141413]/40'
                             : 'bg-[#F6F4F0] text-[#141413] border-[#141413]/15 hover:border-[#141413]'
                         }`}
                       >
@@ -505,6 +517,15 @@ export const ProductFocusModal: React.FC<ProductFocusModalProps> = ({
                           style={{ backgroundColor: colorObj.fabricHex }}
                         />
                         <span className="text-xs sm:text-sm font-bold">{colorObj.name}</span>
+                        {colorStock === 0 && (
+                          <span
+                            className={`text-[10px] font-semibold ${
+                              isColorSelected ? 'text-rose-300' : 'text-[#D91C24]/80'
+                            }`}
+                          >
+                            (0)
+                          </span>
+                        )}
                       </button>
                     );
                   })}
@@ -540,7 +561,7 @@ export const ProductFocusModal: React.FC<ProductFocusModalProps> = ({
               role="radiogroup"
               aria-label="Mărimi disponibile"
             >
-              {product.sizes.map((sizeObj) => {
+              {activeColorSizes.map((sizeObj) => {
                 const isSelected = selectedSize.code === sizeObj.code;
                 const available = isSizeOrderable(sizeObj);
                 return (

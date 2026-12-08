@@ -18,7 +18,11 @@
         },
         "sizes": {
           "type": "array",
-          "description": "List of European step-by-2 size stock records (max 20 sizes)."
+          "description": "Aggregate list of European step-by-2 size stock records across colors (max 20 sizes)."
+        },
+        "colorSizes": {
+          "type": "object",
+          "description": "Optional per-color map of colorId to European step-by-2 size stock arrays (max 20 colors)."
         },
         "updatedAt": {
           "type": "string",

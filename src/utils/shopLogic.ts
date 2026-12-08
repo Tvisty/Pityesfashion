@@ -57,6 +57,7 @@ export interface OrderItemRecord {
   sizeLabel: string;
   quantity: number;
   priceRon: number;
+  colorId?: string;
   colorName?: string;
   colorHex?: string;
 }
@@ -101,6 +102,8 @@ export interface ProductItem {
   backImageUrl?: string;
   colors: ColorVariant[];
   sizes: SizeOption[];
+  /** Independent per-color size stock map keyed by color.id. */
+  colorSizes?: Record<string, SizeOption[]>;
   sizeChart?: ProductSizeChart;
   /** Whether this model is active and visible to storefront customers (defaults to true). */
   isActive?: boolean;
@@ -1203,14 +1206,109 @@ export function isSizeOrderable(size: SizeOption | null | undefined): boolean {
   return (size.stock ?? 0) > 0 && size.inStock !== false;
 }
 
+export function resolveColorIdForProduct(
+  product: ProductItem,
+  colorId?: string,
+  colorName?: string
+): string {
+  if (colorId && product.colors.some((c) => c.id === colorId)) {
+    return colorId;
+  }
+  if (colorName) {
+    const normalized = colorName.trim().toLowerCase();
+    const byName = product.colors.find((c) => c.name.trim().toLowerCase() === normalized);
+    if (byName) return byName.id;
+  }
+  return product.colors[0]?.id || 'default';
+}
+
+export function normalizeSizeArray(
+  templateSizes: SizeOption[],
+  rawSizes?: SizeOption[] | null
+): SizeOption[] {
+  return templateSizes.map((templateSz) => {
+    const found = Array.isArray(rawSizes)
+      ? rawSizes.find((s) => s.code === templateSz.code)
+      : undefined;
+    const stock =
+      found && typeof found.stock === 'number' && Number.isFinite(found.stock)
+        ? Math.max(0, Math.round(found.stock))
+        : 0;
+    return {
+      code: templateSz.code,
+      label: templateSz.label,
+      stock,
+      inStock: stock > 0,
+    };
+  });
+}
+
+export function getSizesForColor(product: ProductItem, colorId?: string): SizeOption[] {
+  const resolvedColorId = resolveColorIdForProduct(product, colorId);
+  const perColor = product.colorSizes?.[resolvedColorId];
+  if (Array.isArray(perColor) && perColor.length > 0) {
+    return normalizeSizeArray(product.sizes, perColor);
+  }
+  // Legacy fallback when colorSizes has not been persisted yet
+  return normalizeSizeArray(product.sizes, product.sizes);
+}
+
+export function ensureProductColorSizes(product: ProductItem): Record<string, SizeOption[]> {
+  const map: Record<string, SizeOption[]> = {};
+  const hasExplicitMap =
+    product.colorSizes &&
+    typeof product.colorSizes === 'object' &&
+    Object.keys(product.colorSizes).length > 0;
+
+  for (const color of product.colors) {
+    if (hasExplicitMap) {
+      map[color.id] = normalizeSizeArray(product.sizes, product.colorSizes?.[color.id]);
+    } else {
+      map[color.id] = normalizeSizeArray(product.sizes, product.sizes);
+    }
+  }
+  return map;
+}
+
+export function aggregateSizesFromColorSizes(
+  templateSizes: SizeOption[],
+  colorSizes: Record<string, SizeOption[]>,
+  colorIds?: string[]
+): SizeOption[] {
+  const keys = colorIds && colorIds.length > 0 ? colorIds : Object.keys(colorSizes);
+  return templateSizes.map((templateSz) => {
+    let totalStock = 0;
+    for (const cid of keys) {
+      const sz = colorSizes[cid]?.find((s) => s.code === templateSz.code);
+      if (sz && typeof sz.stock === 'number' && Number.isFinite(sz.stock)) {
+        totalStock += Math.max(0, Math.round(sz.stock));
+      }
+    }
+    return {
+      code: templateSz.code,
+      label: templateSz.label,
+      stock: totalStock,
+      inStock: totalStock > 0,
+    };
+  });
+}
+
+export function getTotalStockForColor(product: ProductItem, colorId?: string): number {
+  return getSizesForColor(product, colorId).reduce((sum, sz) => sum + (sz.stock ?? 0), 0);
+}
+
 export function getAvailableStockForSize(
   products: ProductItem[],
   productId: string,
-  sizeCode: string
+  sizeCode: string,
+  colorId?: string
 ): number {
   const product = products.find((p) => p.id === productId);
   if (!product || product.isActive === false) return 0;
-  const size = product.sizes.find((s) => s.code === sizeCode);
+  const resolvedColorId = resolveColorIdForProduct(product, colorId);
+  if (product.hiddenColorIds?.includes(resolvedColorId)) return 0;
+  const colorSizes = getSizesForColor(product, resolvedColorId);
+  const size = colorSizes.find((s) => s.code === sizeCode);
   if (!isSizeOrderable(size)) return 0;
   return Math.max(0, Math.round(size!.stock));
 }
@@ -1218,13 +1316,14 @@ export function getAvailableStockForSize(
 export function getCartQuantityForProductSize(
   cart: CartItem[],
   productId: string,
-  sizeCode: string
+  sizeCode: string,
+  colorId?: string
 ): number {
-  return cart.reduce(
-    (sum, item) =>
-      item.productId === productId && item.sizeCode === sizeCode ? sum + item.quantity : sum,
-    0
-  );
+  return cart.reduce((sum, item) => {
+    if (item.productId !== productId || item.sizeCode !== sizeCode) return sum;
+    if (colorId && item.color.id !== colorId) return sum;
+    return sum + item.quantity;
+  }, 0);
 }
 
 export function addToCartList(
@@ -1235,11 +1334,13 @@ export function addToCartList(
   qty = 1
 ): CartItem[] {
   if (product.isActive === false || qty <= 0) return cart;
-  const liveSize = product.sizes.find((s) => s.code === size.code) ?? size;
+  if (product.hiddenColorIds?.includes(color.id)) return cart;
+  const colorSizes = getSizesForColor(product, color.id);
+  const liveSize = colorSizes.find((s) => s.code === size.code) ?? size;
   if (!isSizeOrderable(liveSize)) return cart;
 
   const availableStock = Math.max(0, Math.round(liveSize.stock));
-  const alreadyInCart = getCartQuantityForProductSize(cart, product.id, liveSize.code);
+  const alreadyInCart = getCartQuantityForProductSize(cart, product.id, liveSize.code, color.id);
   const remainingCanAdd = Math.max(0, availableStock - alreadyInCart);
   if (remainingCanAdd <= 0) return cart;
 
@@ -1281,11 +1382,13 @@ export function updateCartQuantity(
       if (item.key !== key) return item;
       let nextQty = item.quantity + delta;
       if (delta > 0 && products) {
-        const availableStock = getAvailableStockForSize(products, item.productId, item.sizeCode);
-        const otherColorsQty =
-          getCartQuantityForProductSize(cart, item.productId, item.sizeCode) - item.quantity;
-        const maxForThisLine = Math.max(0, availableStock - otherColorsQty);
-        nextQty = Math.min(nextQty, maxForThisLine);
+        const availableStock = getAvailableStockForSize(
+          products,
+          item.productId,
+          item.sizeCode,
+          item.color.id
+        );
+        nextQty = Math.min(nextQty, availableStock);
       }
       return { ...item, quantity: nextQty };
     })
@@ -1300,7 +1403,7 @@ export function reconcileCartWithProducts(
   cart: CartItem[],
   products: ProductItem[]
 ): CartItem[] {
-  const allocatedByProductSize = new Map<string, number>();
+  const allocatedByVariant = new Map<string, number>();
   const reconciled: CartItem[] = [];
 
   for (const item of cart) {
@@ -1308,16 +1411,21 @@ export function reconcileCartWithProducts(
     if (!product || product.isActive === false) continue;
     if (product.hiddenColorIds?.includes(item.color.id)) continue;
 
-    const availableStock = getAvailableStockForSize(products, item.productId, item.sizeCode);
+    const availableStock = getAvailableStockForSize(
+      products,
+      item.productId,
+      item.sizeCode,
+      item.color.id
+    );
     if (availableStock <= 0) continue;
 
-    const sizeKey = `${item.productId}::${item.sizeCode}`;
-    const alreadyAllocated = allocatedByProductSize.get(sizeKey) ?? 0;
+    const variantKey = `${item.productId}::${item.color.id}::${item.sizeCode}`;
+    const alreadyAllocated = allocatedByVariant.get(variantKey) ?? 0;
     const remaining = Math.max(0, availableStock - alreadyAllocated);
     if (remaining <= 0) continue;
 
     const safeQty = Math.min(item.quantity, remaining);
-    allocatedByProductSize.set(sizeKey, alreadyAllocated + safeQty);
+    allocatedByVariant.set(variantKey, alreadyAllocated + safeQty);
 
     reconciled.push({
       ...item,
@@ -1337,15 +1445,28 @@ export function validateCartStock(
     return { valid: false, issues: ['Coșul este gol.'] };
   }
 
-  const requestedBySize = new Map<string, { name: string; sizeLabel: string; productId: string; sizeCode: string; qty: number }>();
+  const requestedByVariant = new Map<
+    string,
+    {
+      name: string;
+      colorId: string;
+      colorName: string;
+      sizeLabel: string;
+      productId: string;
+      sizeCode: string;
+      qty: number;
+    }
+  >();
   for (const item of cart) {
-    const k = `${item.productId}::${item.sizeCode}`;
-    const existing = requestedBySize.get(k);
+    const k = `${item.productId}::${item.color.id}::${item.sizeCode}`;
+    const existing = requestedByVariant.get(k);
     if (existing) {
       existing.qty += item.quantity;
     } else {
-      requestedBySize.set(k, {
+      requestedByVariant.set(k, {
         name: item.name,
+        colorId: item.color.id,
+        colorName: item.color.name,
         sizeLabel: item.sizeLabel,
         productId: item.productId,
         sizeCode: item.sizeCode,
@@ -1355,13 +1476,20 @@ export function validateCartStock(
   }
 
   const issues: string[] = [];
-  for (const req of requestedBySize.values()) {
-    const available = getAvailableStockForSize(products, req.productId, req.sizeCode);
+  for (const req of requestedByVariant.values()) {
+    const available = getAvailableStockForSize(
+      products,
+      req.productId,
+      req.sizeCode,
+      req.colorId
+    );
     if (available <= 0) {
-      issues.push(`Modelul ${req.name} (mărimea ${req.sizeLabel}) are stoc epuizat și nu poate fi comandat.`);
+      issues.push(
+        `Modelul ${req.name} (${req.colorName}, mărimea ${req.sizeLabel}) are stoc epuizat și nu poate fi comandat.`
+      );
     } else if (req.qty > available) {
       issues.push(
-        `Stoc insuficient pentru ${req.name} (mărimea ${req.sizeLabel}): ai ${req.qty} buc. în coș, dar mai sunt doar ${available} buc. în stoc.`
+        `Stoc insuficient pentru ${req.name} (${req.colorName}, mărimea ${req.sizeLabel}): ai ${req.qty} buc. în coș, dar mai sunt doar ${available} buc. în stoc.`
       );
     }
   }
@@ -1474,14 +1602,17 @@ export function updateProductSizeStock(
   products: ProductItem[],
   productId: string,
   sizeCode: string,
-  newStock: number
+  newStock: number,
+  colorId?: string
 ): ProductItem[] {
   const safeStock = Math.max(0, Math.round(Number(newStock) || 0));
   return products.map((product) => {
     if (product.id !== productId) return product;
-    return {
-      ...product,
-      sizes: product.sizes.map((sz) =>
+    const baseColorSizes = ensureProductColorSizes(product);
+    const targetColorId = resolveColorIdForProduct(product, colorId);
+    const updatedColorSizes: Record<string, SizeOption[]> = {
+      ...baseColorSizes,
+      [targetColorId]: (baseColorSizes[targetColorId] || product.sizes).map((sz) =>
         sz.code === sizeCode
           ? {
               ...sz,
@@ -1491,24 +1622,49 @@ export function updateProductSizeStock(
           : sz
       ),
     };
+    return {
+      ...product,
+      colorSizes: updatedColorSizes,
+      sizes: aggregateSizesFromColorSizes(
+        product.sizes,
+        updatedColorSizes,
+        product.colors.map((c) => c.id)
+      ),
+    };
   });
 }
 
 export function setAllSizesStockForProduct(
   products: ProductItem[],
   productId: string,
-  newStock: number
+  newStock: number,
+  colorId?: string
 ): ProductItem[] {
   const safeStock = Math.max(0, Math.round(Number(newStock) || 0));
   return products.map((product) => {
     if (product.id !== productId) return product;
-    return {
-      ...product,
-      sizes: product.sizes.map((sz) => ({
+    const baseColorSizes = ensureProductColorSizes(product);
+    const targetColorIds = colorId
+      ? [resolveColorIdForProduct(product, colorId)]
+      : product.colors.map((c) => c.id);
+    const updatedColorSizes: Record<string, SizeOption[]> = { ...baseColorSizes };
+
+    for (const cid of targetColorIds) {
+      updatedColorSizes[cid] = (updatedColorSizes[cid] || product.sizes).map((sz) => ({
         ...sz,
         stock: safeStock,
         inStock: safeStock > 0,
-      })),
+      }));
+    }
+
+    return {
+      ...product,
+      colorSizes: updatedColorSizes,
+      sizes: aggregateSizesFromColorSizes(
+        product.sizes,
+        updatedColorSizes,
+        product.colors.map((c) => c.id)
+      ),
     };
   });
 }
@@ -1517,13 +1673,16 @@ export function setProductSizeAvailability(
   products: ProductItem[],
   productId: string,
   sizeCode: string,
-  inStock: boolean
+  inStock: boolean,
+  colorId?: string
 ): ProductItem[] {
   return products.map((product) => {
     if (product.id !== productId) return product;
-    return {
-      ...product,
-      sizes: product.sizes.map((sz) => {
+    const baseColorSizes = ensureProductColorSizes(product);
+    const targetColorId = resolveColorIdForProduct(product, colorId);
+    const updatedColorSizes: Record<string, SizeOption[]> = {
+      ...baseColorSizes,
+      [targetColorId]: (baseColorSizes[targetColorId] || product.sizes).map((sz) => {
         if (sz.code !== sizeCode) return sz;
         const nextStock = inStock ? Math.max(1, sz.stock) : 0;
         return {
@@ -1533,6 +1692,15 @@ export function setProductSizeAvailability(
         };
       }),
     };
+    return {
+      ...product,
+      colorSizes: updatedColorSizes,
+      sizes: aggregateSizesFromColorSizes(
+        product.sizes,
+        updatedColorSizes,
+        product.colors.map((c) => c.id)
+      ),
+    };
   });
 }
 
@@ -1540,20 +1708,36 @@ export function setAllSizesAvailabilityForProduct(
   products: ProductItem[],
   productId: string,
   inStock: boolean,
-  resetStockToZero = false
+  resetStockToZero = false,
+  colorId?: string
 ): ProductItem[] {
   return products.map((product) => {
     if (product.id !== productId) return product;
-    return {
-      ...product,
-      sizes: product.sizes.map((sz) => {
+    const baseColorSizes = ensureProductColorSizes(product);
+    const targetColorIds = colorId
+      ? [resolveColorIdForProduct(product, colorId)]
+      : product.colors.map((c) => c.id);
+    const updatedColorSizes: Record<string, SizeOption[]> = { ...baseColorSizes };
+
+    for (const cid of targetColorIds) {
+      updatedColorSizes[cid] = (updatedColorSizes[cid] || product.sizes).map((sz) => {
         const nextStock = !inStock || resetStockToZero ? 0 : Math.max(1, sz.stock);
         return {
           ...sz,
           inStock: nextStock > 0,
           stock: nextStock,
         };
-      }),
+      });
+    }
+
+    return {
+      ...product,
+      colorSizes: updatedColorSizes,
+      sizes: aggregateSizesFromColorSizes(
+        product.sizes,
+        updatedColorSizes,
+        product.colors.map((c) => c.id)
+      ),
     };
   });
 }
@@ -1565,17 +1749,36 @@ export function applyOrderToStock(
   let nextProducts = products;
   for (const item of items) {
     const targetProduct = nextProducts.find((p) => p.id === item.productId);
-    const targetSize = targetProduct?.sizes.find((s) => s.code === item.sizeCode);
-    if (targetProduct && targetSize && targetSize.stock > 0) {
+    if (!targetProduct) continue;
+    const resolvedColorId = resolveColorIdForProduct(
+      targetProduct,
+      item.colorId,
+      item.colorName
+    );
+    const colorSizes = getSizesForColor(targetProduct, resolvedColorId);
+    const targetSize = colorSizes.find((s) => s.code === item.sizeCode);
+    if (targetSize && targetSize.stock > 0) {
       const remaining = Math.max(0, targetSize.stock - item.quantity);
-      nextProducts = updateProductSizeStock(nextProducts, item.productId, item.sizeCode, remaining);
+      nextProducts = updateProductSizeStock(
+        nextProducts,
+        item.productId,
+        item.sizeCode,
+        remaining,
+        resolvedColorId
+      );
     }
   }
   return nextProducts;
 }
 
 export function getTotalProductStock(product: ProductItem): number {
-  return product.sizes.reduce((sum, sz) => sum + (sz.stock ?? 0), 0);
+  const colorSizes = ensureProductColorSizes(product);
+  return product.colors.reduce(
+    (productSum, color) =>
+      productSum +
+      (colorSizes[color.id] || []).reduce((sizeSum, sz) => sizeSum + (sz.stock ?? 0), 0),
+    0
+  );
 }
 
 export function getVisibleColorsForProduct(product: ProductItem): ColorVariant[] {

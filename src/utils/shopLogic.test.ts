@@ -24,6 +24,9 @@ import {
   formatRon,
   parsePriceInput,
   roundRon,
+  getSizesForColor,
+  getTotalStockForColor,
+  getTotalProductStock,
   INITIAL_ORDERS,
 } from './shopLogic';
 
@@ -269,3 +272,62 @@ test('decimal prices parse comma and dot separators, format cleanly, and calcula
   assert.equal(totals.totalRon, 434.98);
   assert.equal(totals.remainingForFreeShippingRon, 1100.02);
 });
+
+test('each color maintains independent per-size stocks, cart limits, and order stock decrements', () => {
+  const baseDelia = PRODUCTS.find((p) => p.id === 'palton-femei-delia')!;
+  const alb = baseDelia.colors[0];
+  const crem = baseDelia.colors[1];
+  assert.ok(alb && crem && alb.id !== crem.id);
+
+  // 1. Setting stock for Alb size 38 leaves Crem size 38 at 0
+  let catalog = updateProductSizeStock(PRODUCTS, baseDelia.id, '38', 3, alb.id);
+  let delia = catalog.find((p) => p.id === baseDelia.id)!;
+  assert.equal(getTotalStockForColor(delia, alb.id), 3);
+  assert.equal(getTotalStockForColor(delia, crem.id), 0);
+  assert.equal(getTotalProductStock(delia), 3);
+
+  const albSize38 = getSizesForColor(delia, alb.id).find((s) => s.code === '38')!;
+  const cremSize38 = getSizesForColor(delia, crem.id).find((s) => s.code === '38')!;
+  assert.equal(albSize38.stock, 3);
+  assert.equal(albSize38.inStock, true);
+  assert.equal(cremSize38.stock, 0);
+  assert.equal(cremSize38.inStock, false);
+
+  // 2. Cart allows Alb size 38 up to 3, and blocks Crem size 38 (0 stock)
+  let cart = addToCartList([], delia, crem, cremSize38, 1);
+  assert.equal(cart.length, 0);
+  cart = addToCartList(cart, delia, alb, albSize38, 5);
+  assert.equal(cart.length, 1);
+  assert.equal(cart[0].quantity, 3);
+
+  // 3. Setting Crem size 38 to 2 allows Alb (3) + Crem (2) independently in the same cart
+  catalog = updateProductSizeStock(catalog, baseDelia.id, '38', 2, crem.id);
+  delia = catalog.find((p) => p.id === baseDelia.id)!;
+  assert.equal(getTotalProductStock(delia), 5);
+  const cremSize38Updated = getSizesForColor(delia, crem.id).find((s) => s.code === '38')!;
+  cart = addToCartList(cart, delia, crem, cremSize38Updated, 4);
+  assert.equal(cart.length, 2);
+  assert.equal(cart[0].quantity, 3);
+  assert.equal(cart[1].quantity, 2);
+  assert.equal(validateCartStock(cart, catalog).valid, true);
+
+  // 4. Ordering 2 units of Alb size 38 decrements ONLY Alb (3 -> 1) and leaves Crem untouched (2)
+  catalog = applyOrderToStock(catalog, [
+    {
+      productId: delia.id,
+      name: delia.name,
+      categoryLabel: delia.categoryLabel,
+      sizeCode: '38',
+      sizeLabel: '38',
+      quantity: 2,
+      priceRon: delia.priceRon,
+      colorId: alb.id,
+      colorName: alb.name,
+    },
+  ]);
+  delia = catalog.find((p) => p.id === baseDelia.id)!;
+  assert.equal(getSizesForColor(delia, alb.id).find((s) => s.code === '38')!.stock, 1);
+  assert.equal(getSizesForColor(delia, crem.id).find((s) => s.code === '38')!.stock, 2);
+  assert.equal(getTotalProductStock(delia), 3);
+});
+

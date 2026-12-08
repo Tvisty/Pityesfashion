@@ -32,6 +32,9 @@ import {
   OrderStatus,
   PRODUCTS,
   roundRon,
+  ensureProductColorSizes,
+  aggregateSizesFromColorSizes,
+  resolveColorIdForProduct,
 } from './utils/shopLogic';
 
 export const PRIMARY_SUPERADMIN_EMAIL = 'gleczfalvi@gmail.com';
@@ -113,6 +116,7 @@ export interface ProductInventoryDoc {
   id: string;
   priceRon: number;
   sizes: SizeOption[];
+  colorSizes?: Record<string, SizeOption[]>;
   updatedAt: string;
   isActive?: boolean;
   hiddenColorIds?: string[];
@@ -150,10 +154,12 @@ export function sanitizeProductPayload(product: ProductItem): ProductInventoryDo
       ).slice(0, 20)
     : [];
 
-  return {
-    id: String(product.id).slice(0, 64),
-    priceRon: Math.max(1, Math.min(100000, roundRon(Number(product.priceRon) || 1))),
-    sizes: product.sizes.slice(0, 20).map((sz) => {
+  const rawColorSizes = ensureProductColorSizes(product);
+  const safeColorSizes: Record<string, SizeOption[]> = {};
+  for (const color of product.colors.slice(0, 20)) {
+    const colorKey = String(color.id).slice(0, 64);
+    const list = rawColorSizes[color.id] || product.sizes;
+    safeColorSizes[colorKey] = list.slice(0, 20).map((sz) => {
       const safeStock = Math.max(0, Math.round(Number(sz.stock) || 0));
       return {
         code: String(sz.code).slice(0, 12),
@@ -161,7 +167,25 @@ export function sanitizeProductPayload(product: ProductItem): ProductInventoryDo
         stock: safeStock,
         inStock: safeStock > 0,
       };
-    }),
+    });
+  }
+
+  const aggregatedSizes = aggregateSizesFromColorSizes(
+    product.sizes.slice(0, 20),
+    safeColorSizes,
+    Object.keys(safeColorSizes)
+  ).map((sz) => ({
+    code: String(sz.code).slice(0, 12),
+    label: String(sz.label).slice(0, 12),
+    stock: Math.max(0, Math.round(Number(sz.stock) || 0)),
+    inStock: sz.stock > 0,
+  }));
+
+  return {
+    id: String(product.id).slice(0, 64),
+    priceRon: Math.max(1, Math.min(100000, roundRon(Number(product.priceRon) || 1))),
+    sizes: aggregatedSizes,
+    colorSizes: safeColorSizes,
     updatedAt: new Date().toISOString().slice(0, 64),
     isActive: product.isActive !== false,
     hiddenColorIds: safeHiddenColors,
@@ -196,6 +220,7 @@ export function sanitizeOrderPayload(order: OrderRecord): OrderRecord {
       sizeLabel: String(item.sizeLabel).slice(0, 12),
       quantity: Math.max(1, Math.round(Number(item.quantity) || 1)),
       priceRon: Math.max(0, roundRon(Number(item.priceRon) || 0)),
+      ...(item.colorId ? { colorId: String(item.colorId).slice(0, 64) } : {}),
       ...(item.colorName ? { colorName: String(item.colorName).slice(0, 40) } : {}),
       ...(item.colorHex ? { colorHex: String(item.colorHex).slice(0, 20) } : {}),
     })),
@@ -223,24 +248,46 @@ export async function saveProductInventoryToDb(product: ProductItem): Promise<vo
   }
 }
 
+interface GroupedOrderVariant {
+  qty: number;
+  name: string;
+  colorId: string;
+  colorName: string;
+  sizeCode: string;
+  sizeLabel: string;
+}
+
 function groupOrderQuantitiesByProduct(
   items: OrderItemRecord[]
-): Map<string, Map<string, { qty: number; name: string; sizeLabel: string }>> {
-  const grouped = new Map<string, Map<string, { qty: number; name: string; sizeLabel: string }>>();
+): Map<string, Map<string, GroupedOrderVariant>> {
+  const grouped = new Map<string, Map<string, GroupedOrderVariant>>();
   for (const item of items) {
     if (!item.productId || !item.sizeCode || item.quantity <= 0) continue;
-    let sizeMap = grouped.get(item.productId);
-    if (!sizeMap) {
-      sizeMap = new Map();
-      grouped.set(item.productId, sizeMap);
+    const catalogProd = PRODUCTS.find((p) => p.id === item.productId);
+    const resolvedColorId = catalogProd
+      ? resolveColorIdForProduct(catalogProd, item.colorId, item.colorName)
+      : item.colorId || 'default';
+    const resolvedColorName =
+      item.colorName ||
+      catalogProd?.colors.find((c) => c.id === resolvedColorId)?.name ||
+      '';
+
+    let variantMap = grouped.get(item.productId);
+    if (!variantMap) {
+      variantMap = new Map();
+      grouped.set(item.productId, variantMap);
     }
-    const existing = sizeMap.get(item.sizeCode);
+    const key = `${resolvedColorId}::${item.sizeCode}`;
+    const existing = variantMap.get(key);
     if (existing) {
       existing.qty += item.quantity;
     } else {
-      sizeMap.set(item.sizeCode, {
+      variantMap.set(key, {
         qty: item.quantity,
         name: item.name,
+        colorId: resolvedColorId,
+        colorName: resolvedColorName,
+        sizeCode: item.sizeCode,
         sizeLabel: item.sizeLabel || item.sizeCode,
       });
     }
@@ -249,14 +296,14 @@ function groupOrderQuantitiesByProduct(
 }
 
 /**
- * Verifies against live Firestore inventory that every ordered product/size
+ * Verifies against live Firestore inventory that every ordered product/color/size
  * is active and has enough stock (> 0 and >= ordered quantity) before placing an order.
  */
 export async function verifyOrderStockInDb(
   items: OrderItemRecord[]
 ): Promise<{ valid: boolean; error?: string }> {
   const grouped = groupOrderQuantitiesByProduct(items);
-  for (const [productId, sizeMap] of grouped.entries()) {
+  for (const [productId, variantMap] of grouped.entries()) {
     const path = `products/${productId}`;
     try {
       const snap = await getDoc(doc(db, 'products', productId));
@@ -268,27 +315,48 @@ export async function verifyOrderStockInDb(
       }
       const data = snap.data() as ProductInventoryDoc;
       if (data.isActive === false) {
-        const firstEntry = sizeMap.values().next().value;
+        const firstEntry = variantMap.values().next().value;
         return {
           valid: false,
           error: `Modelul ${firstEntry?.name || productId} nu mai este disponibil momentan.`,
         };
       }
-      for (const [sizeCode, req] of sizeMap.entries()) {
-        const sz = Array.isArray(data.sizes)
-          ? data.sizes.find((s) => s.code === sizeCode)
+      const hiddenColorSet = new Set(Array.isArray(data.hiddenColorIds) ? data.hiddenColorIds : []);
+      const hasColorSizes =
+        data.colorSizes &&
+        typeof data.colorSizes === 'object' &&
+        Object.keys(data.colorSizes).length > 0;
+
+      for (const req of variantMap.values()) {
+        if (hiddenColorSet.has(req.colorId)) {
+          return {
+            valid: false,
+            error: `Modelul ${req.name} (${req.colorName}) nu mai este disponibil momentan.`,
+          };
+        }
+        const sourceSizes = hasColorSizes
+          ? data.colorSizes?.[req.colorId]
+          : Array.isArray(data.sizes)
+          ? data.sizes
+          : [];
+        const sz = Array.isArray(sourceSizes)
+          ? sourceSizes.find((s) => s.code === req.sizeCode)
           : undefined;
         const available = sz && typeof sz.stock === 'number' ? Math.max(0, Math.round(sz.stock)) : 0;
+        const labelDetails = req.colorName
+          ? `${req.colorName}, mărimea ${req.sizeLabel}`
+          : `mărimea ${req.sizeLabel}`;
+
         if (available <= 0) {
           return {
             valid: false,
-            error: `Modelul ${req.name} (mărimea ${req.sizeLabel}) are stoc epuizat și nu poate fi comandat.`,
+            error: `Modelul ${req.name} (${labelDetails}) are stoc epuizat și nu poate fi comandat.`,
           };
         }
         if (req.qty > available) {
           return {
             valid: false,
-            error: `Stoc insuficient pentru ${req.name} (mărimea ${req.sizeLabel}): mai sunt disponibile doar ${available} buc.`,
+            error: `Stoc insuficient pentru ${req.name} (${labelDetails}): mai sunt disponibile doar ${available} buc.`,
           };
         }
       }
@@ -300,36 +368,71 @@ export async function verifyOrderStockInDb(
 }
 
 /**
- * Atomically decrements live Firestore stock for all ordered items using Firestore transactions.
- * Automatically flips `inStock` to `false` when remaining stock reaches 0.
+ * Atomically decrements live Firestore per-color stock for all ordered items using transactions.
+ * Automatically flips `inStock` to `false` when remaining stock reaches 0 and refreshes aggregate `sizes`.
  */
 export async function decrementOrderStockInDb(items: OrderItemRecord[]): Promise<void> {
   const grouped = groupOrderQuantitiesByProduct(items);
-  for (const [productId, sizeMap] of grouped.entries()) {
+  for (const [productId, variantMap] of grouped.entries()) {
     const productRef = doc(db, 'products', productId);
     const path = `products/${productId}`;
+    const catalogProd = PRODUCTS.find((p) => p.id === productId);
     try {
       await runTransaction(db, async (tx) => {
         const snap = await tx.get(productRef);
         if (!snap.exists()) return;
         const data = snap.data() as ProductInventoryDoc;
-        const currentSizes = Array.isArray(data.sizes) ? data.sizes : [];
-        if (currentSizes.length === 0) return;
+        const baseSizes = Array.isArray(data.sizes) && data.sizes.length > 0
+          ? data.sizes
+          : catalogProd?.sizes || [];
+        if (baseSizes.length === 0) return;
 
-        const updatedSizes: SizeOption[] = currentSizes.slice(0, 20).map((sz) => {
-          const safeCurrent = Math.max(0, Math.round(Number(sz.stock) || 0));
-          const ordered = sizeMap.get(sz.code);
-          const nextStock = ordered ? Math.max(0, safeCurrent - ordered.qty) : safeCurrent;
-          return {
-            code: String(sz.code).slice(0, 12),
-            label: String(sz.label || sz.code).slice(0, 12),
-            stock: nextStock,
-            inStock: nextStock > 0,
-          };
-        });
+        const hasColorSizes =
+          data.colorSizes &&
+          typeof data.colorSizes === 'object' &&
+          Object.keys(data.colorSizes).length > 0;
+
+        const colorIds = catalogProd
+          ? catalogProd.colors.map((c) => c.id)
+          : hasColorSizes
+          ? Object.keys(data.colorSizes!)
+          : ['default'];
+
+        const updatedColorSizes: Record<string, SizeOption[]> = {};
+        for (const cid of colorIds.slice(0, 20)) {
+          const sourceList = hasColorSizes
+            ? data.colorSizes?.[cid] || []
+            : baseSizes;
+          updatedColorSizes[cid] = baseSizes.slice(0, 20).map((templateSz) => {
+            const existingSz = sourceList.find((s) => s.code === templateSz.code);
+            const safeCurrent = existingSz
+              ? Math.max(0, Math.round(Number(existingSz.stock) || 0))
+              : 0;
+            const ordered = variantMap.get(`${cid}::${templateSz.code}`);
+            const nextStock = ordered ? Math.max(0, safeCurrent - ordered.qty) : safeCurrent;
+            return {
+              code: String(templateSz.code).slice(0, 12),
+              label: String(templateSz.label || templateSz.code).slice(0, 12),
+              stock: nextStock,
+              inStock: nextStock > 0,
+            };
+          });
+        }
+
+        const updatedAggregateSizes = aggregateSizesFromColorSizes(
+          baseSizes.slice(0, 20),
+          updatedColorSizes,
+          Object.keys(updatedColorSizes)
+        ).map((sz) => ({
+          code: String(sz.code).slice(0, 12),
+          label: String(sz.label).slice(0, 12),
+          stock: Math.max(0, Math.round(sz.stock)),
+          inStock: sz.stock > 0,
+        }));
 
         tx.update(productRef, {
-          sizes: updatedSizes,
+          sizes: updatedAggregateSizes,
+          colorSizes: updatedColorSizes,
           updatedAt: new Date().toISOString().slice(0, 64),
         });
       });
