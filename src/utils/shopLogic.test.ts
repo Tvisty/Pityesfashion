@@ -268,9 +268,10 @@ test('decimal prices parse comma and dot separators, format cleanly, and calcula
   const cart = addToCartList([], delia, delia.colors[0], size38, 2);
   const totals = calculateCartTotals(cart);
   assert.equal(totals.subtotalRon, 399.98);
-  assert.equal(totals.shippingRon, 35);
-  assert.equal(totals.totalRon, 434.98);
-  assert.equal(totals.remainingForFreeShippingRon, 1100.02);
+  assert.equal(totals.shippingRon, 0);
+  assert.equal(totals.totalRon, 399.98);
+  assert.equal(totals.qualifiesForFreeShipping, true);
+  assert.equal(totals.remainingForFreeShippingRon, 0);
 });
 
 test('each color maintains independent per-size stocks, cart limits, and order stock decrements', () => {

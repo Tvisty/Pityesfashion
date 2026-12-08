@@ -5,8 +5,6 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import Stripe from 'stripe';
 import {
   PRODUCTS,
-  FREE_SHIPPING_THRESHOLD_RON,
-  STANDARD_SHIPPING_RON,
   validateCheckoutForm,
   type CheckoutFormInput,
 } from '../src/utils/shopLogic.ts';
@@ -418,9 +416,8 @@ async function computeAuthoritativeTotals(itemsRaw: unknown): Promise<{
     });
   }
 
-  const shippingRon =
-    subtotalRon >= FREE_SHIPPING_THRESHOLD_RON ? 0 : STANDARD_SHIPPING_RON;
-  const totalRon = Math.round((subtotalRon + shippingRon) * 100) / 100;
+  const shippingRon = 0;
+  const totalRon = subtotalRon;
 
   return {
     valid: true,

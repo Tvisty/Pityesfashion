@@ -141,8 +141,8 @@ export interface CheckoutValidationResult {
   errors: Partial<Record<keyof CheckoutFormInput, string>>;
 }
 
-export const FREE_SHIPPING_THRESHOLD_RON = 1500;
-export const STANDARD_SHIPPING_RON = 35;
+export const FREE_SHIPPING_THRESHOLD_RON = 0;
+export const STANDARD_SHIPPING_RON = 0;
 
 /**
  * Generates European sizes stepping by 2 (e.g., 38, 40, 42 ... 56) without fake mockup stock
@@ -1531,12 +1531,10 @@ export function calculateCartTotals(cart: CartItem[]): {
   const subtotalRon = roundRon(
     cart.reduce((acc, item) => acc + item.priceRon * item.quantity, 0)
   );
-  const qualifiesForFreeShipping = subtotalRon >= FREE_SHIPPING_THRESHOLD_RON || subtotalRon === 0;
-  const shippingRon = subtotalRon === 0 ? 0 : qualifiesForFreeShipping ? 0 : STANDARD_SHIPPING_RON;
-  const totalRon = roundRon(subtotalRon + shippingRon);
-  const remainingForFreeShippingRon = roundRon(
-    Math.max(0, FREE_SHIPPING_THRESHOLD_RON - subtotalRon)
-  );
+  const qualifiesForFreeShipping = true;
+  const shippingRon = 0;
+  const totalRon = subtotalRon;
+  const remainingForFreeShippingRon = 0;
 
   return {
     itemCount,

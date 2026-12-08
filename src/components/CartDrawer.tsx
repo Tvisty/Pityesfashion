@@ -29,7 +29,6 @@ import {
   CartItem,
   CheckoutFormInput,
   OrderRecord,
-  FREE_SHIPPING_THRESHOLD_RON,
   calculateCartTotals,
   formatRon,
   validateCheckoutForm,
@@ -318,10 +317,6 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
 
   const totals = calculateCartTotals(items);
   const stockValidation = useMemo(() => validateCartStock(items, products), [items, products]);
-  const shippingProgressPct = Math.min(
-    100,
-    Math.round((totals.subtotalRon / FREE_SHIPPING_THRESHOLD_RON) * 100)
-  );
 
   const buildOrderDraft = (
     newOrderId: string,
@@ -630,7 +625,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                     </div>
                     <p className="text-xs text-[#575551]">
                       {step === 'cart' && 'Showroom & Atelier PIT YES'}
-                      {step === 'checkout' && 'Expediere în husă sartorială de protecție'}
+                      {step === 'checkout' && 'Livrare gratuită și Husă de Protecție gratuită'}
                       {step === 'stripe_payment' && 'Procesare criptată prin Stripe · RON'}
                       {step === 'confirmed' && 'Vă mulțumim pentru alegerea făcută'}
                     </p>
@@ -676,33 +671,17 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                     </div>
                   ) : (
                     <div className="space-y-5">
-                      {/* Free Sartorial Delivery Progress Card */}
-                      <div className="p-4 rounded-2xl bg-[#EAE7DF] border border-[#141413]/10 space-y-2.5">
-                        <div className="flex items-center justify-between gap-2 text-xs">
-                          <div className="flex items-center gap-2 font-semibold text-[#141413]">
-                            <Truck className="w-4 h-4 text-[#D91C24] shrink-0" />
-                            {totals.qualifiesForFreeShipping ? (
-                              <span>Livrare Gratuită + Husă de Protecție GRATUITĂ</span>
-                            ) : (
-                              <span>
-                                Mai adaugă{' '}
-                                <strong className="font-bold text-[#D91C24]">
-                                  {formatRon(totals.remainingForFreeShippingRon)}
-                                </strong>{' '}
-                                pentru livrare gratuită · Husă de Protecție GRATUITĂ
-                              </span>
-                            )}
-                          </div>
-                          <span className="font-bold text-[#141413] tabular-nums">
-                            {shippingProgressPct}%
+                      {/* Free Delivery & Free Protective Cover Banner */}
+                      <div className="p-4 rounded-2xl bg-[#EAE7DF] border border-[#141413]/10 flex items-center justify-between gap-3 text-xs">
+                        <div className="flex items-center gap-2.5 font-semibold text-[#141413]">
+                          <Truck className="w-4 h-4 text-[#D91C24] shrink-0" />
+                          <span>
+                            Livrare Gratuită (fără comandă minimă) + Husă de Protecție GRATUITĂ
                           </span>
                         </div>
-                        <div className="w-full h-1.5 rounded-full bg-[#D6D2C7] overflow-hidden">
-                          <div
-                            className="h-full rounded-full bg-[#141413] transition-all duration-500"
-                            style={{ width: `${shippingProgressPct}%` }}
-                          />
-                        </div>
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-900 font-bold uppercase tracking-wider text-[10px] shrink-0">
+                          Inclus
+                        </span>
                       </div>
 
                       {/* Stock Issue Alert Banner in Cart */}
@@ -1075,10 +1054,17 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                         {pendingStripe.draftOrder.customer.city}
                       </span>
                     </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-[#575551]">Livrare & Husă de Protecție:</span>
+                      <span className="font-semibold text-emerald-800">GRATUITĂ</span>
+                    </div>
                     <div className="flex items-center justify-between pt-1.5 border-t border-[#141413]/10">
                       <span className="font-bold text-[#141413]">Total autorizat server:</span>
                       <span className="font-serif text-lg font-bold text-[#141413] tabular-nums">
-                        {formatRon(pendingStripe.totalRon)}
+                        {formatRon(pendingStripe.totalRon)}{' '}
+                        <span className="text-[11px] font-sans font-normal text-[#575551]">
+                          (TVA inclus)
+                        </span>
                       </span>
                     </div>
                   </div>
@@ -1147,6 +1133,10 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                       </span>
                     </div>
                     <div className="flex justify-between">
+                      <span className="text-[#575551]">Livrare prin Curier:</span>
+                      <span className="font-semibold text-emerald-800">GRATUITĂ</span>
+                    </div>
+                    <div className="flex justify-between">
                       <span className="text-[#575551]">Husă de Protecție:</span>
                       <span className="font-semibold text-emerald-800">GRATUITĂ</span>
                     </div>
@@ -1203,10 +1193,8 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                     <span className="font-bold text-emerald-800">GRATUITĂ</span>
                   </div>
                   <div className="flex justify-between text-[#575551]">
-                    <span>Livrare prin Curier</span>
-                    <span className="font-bold text-emerald-800 tabular-nums">
-                      {totals.shippingRon === 0 ? 'GRATUITĂ' : formatRon(totals.shippingRon)}
-                    </span>
+                    <span>Livrare prin Curier (fără comandă minimă)</span>
+                    <span className="font-bold text-emerald-800 tabular-nums">GRATUITĂ</span>
                   </div>
                   <div className="flex items-baseline justify-between gap-2 pt-3 border-t border-[#141413]/12">
                     <span className="font-serif text-lg font-bold text-[#141413]">
