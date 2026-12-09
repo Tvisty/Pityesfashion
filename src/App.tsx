@@ -988,8 +988,8 @@ export default function App() {
                       />
                     </button>
 
-                    {/* Highlighted Price & Editorial Item Footer */}
-                    <div className="pt-3 sm:pt-3.5 border-t border-[#141413]/15 flex flex-col gap-2">
+                    {/* Clean Editorial Item Footer (no dark box) */}
+                    <div className="pt-2.5 sm:pt-3 border-t border-[#141413]/12 flex flex-col gap-1.5">
                       {/* Model Name + Circular Color Swatches */}
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 sm:gap-2">
                         <button
@@ -1035,16 +1035,16 @@ export default function App() {
                         )}
                       </div>
 
-                      {/* Highlighted High-Contrast Price Tag */}
+                      {/* Clean Prominent Price Row (no background box) */}
                       <button
                         type="button"
                         onClick={() => handleOpenProductFocus(product, activeColor)}
-                        className="w-full text-left flex flex-wrap items-baseline justify-between gap-x-1.5 gap-y-0.5 px-2.5 py-2 sm:px-3.5 sm:py-2.5 rounded-xl bg-[#141413] group-hover:bg-[#D91C24] text-white shadow-xs transition-colors duration-200 cursor-pointer focus:outline-none"
+                        className="text-left flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 cursor-pointer focus:outline-none"
                       >
-                        <span className="font-sans text-[15px] sm:text-xl font-extrabold tracking-tight tabular-nums leading-none">
+                        <span className="font-sans text-lg sm:text-[22px] font-normal text-[#141413] tracking-tight tabular-nums leading-none">
                           {formatRon(product.priceRon)}
                         </span>
-                        <span className="font-sans font-medium text-[9px] sm:text-[11px] text-white/80 whitespace-nowrap">
+                        <span className="font-sans font-medium text-[10px] sm:text-xs text-[#575551] whitespace-nowrap">
                           (TVA inclus)
                         </span>
                       </button>
@@ -1052,7 +1052,7 @@ export default function App() {
                       {/* Availability / Size Range Micro-line */}
                       <div className="text-[11px] sm:text-xs text-[#575551] font-mono tabular-nums truncate">
                         {getTotalStockForColor(product, activeColor.id) === 0 ? (
-                          <span className="text-[#D91C24] font-bold">Stoc epuizat</span>
+                          <span className="text-[#D91C24] font-semibold">Stoc epuizat</span>
                         ) : (
                           <span>Mărimi {product.sizeRangeLabel}</span>
                         )}
