@@ -175,10 +175,10 @@ export const ProductFocusModal: React.FC<ProductFocusModalProps> = ({
               {product.name}
             </p>
           </div>
-          <div className="text-right">
-            <p className="font-mono text-xl font-bold text-[#141413] tabular-nums">
-              {formatRon(product.priceRon)}{' '}
-              <span className="text-[11px] font-sans font-normal text-[#575551]">
+          <div className="text-right flex flex-col items-end gap-1">
+            <p className="inline-flex items-baseline gap-1.5 px-3 py-1.5 rounded-xl bg-[#141413] text-white font-sans text-lg font-extrabold tracking-tight tabular-nums shadow-xs">
+              <span>{formatRon(product.priceRon)}</span>
+              <span className="text-[10px] font-medium text-white/80 whitespace-nowrap">
                 (TVA inclus)
               </span>
             </p>
@@ -211,12 +211,16 @@ export const ProductFocusModal: React.FC<ProductFocusModalProps> = ({
               {product.name}
             </h2>
 
-            <p className="hidden lg:flex lg:items-baseline lg:flex-wrap lg:gap-x-2 font-mono text-2xl sm:text-3xl font-bold text-[#141413] tabular-nums pt-1">
-              <span>{formatRon(product.priceRon)}</span>
-              <span className="font-sans text-xs sm:text-sm font-medium text-[#575551]">
-                (TVA inclus)
-              </span>
-            </p>
+            <div className="hidden lg:block pt-1">
+              <p className="inline-flex items-baseline flex-wrap gap-x-2.5 gap-y-0.5 px-4 py-2.5 rounded-2xl bg-[#141413] text-white shadow-sm">
+                <span className="font-sans text-2xl sm:text-3xl font-extrabold tracking-tight tabular-nums leading-none">
+                  {formatRon(product.priceRon)}
+                </span>
+                <span className="font-sans text-xs sm:text-sm font-medium text-white/80 whitespace-nowrap">
+                  (TVA inclus)
+                </span>
+              </p>
+            </div>
 
             <div className="pt-2 lg:pt-4 lg:border-t border-[#141413]/15 space-y-1.5 sm:space-y-2 text-xs sm:text-base text-[#575551]">
               <p>

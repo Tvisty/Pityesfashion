@@ -988,36 +988,21 @@ export default function App() {
                       />
                     </button>
 
-                    {/* Minimalist Item Footer with Model Name + Size Range + Price + Circular Color Palette */}
-                    <div className="pt-2.5 sm:pt-3 border-t border-[#141413]/12 flex flex-col gap-1">
-                      <div className="flex items-center justify-between text-[10px] sm:text-xs text-[#575551] gap-1">
-                        <span className="font-mono tabular-nums truncate">
-                          {getTotalStockForColor(product, activeColor.id) === 0 ? (
-                            <span className="text-[#D91C24] font-semibold">Stoc epuizat</span>
-                          ) : (
-                            `Mărimi ${product.sizeRangeLabel}`
-                          )}
-                        </span>
-                        <span className="font-mono font-semibold text-[#141413] tabular-nums shrink-0 text-right">
-                          {formatRon(product.priceRon)}{' '}
-                          <span className="font-sans font-normal text-[9px] sm:text-[10px] text-[#575551]">
-                            (TVA inclus)
-                          </span>
-                        </span>
-                      </div>
-
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 sm:gap-2 pt-0.5">
+                    {/* Highlighted Price & Editorial Item Footer */}
+                    <div className="pt-3 sm:pt-3.5 border-t border-[#141413]/15 flex flex-col gap-2">
+                      {/* Model Name + Circular Color Swatches */}
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 sm:gap-2">
                         <button
                           type="button"
                           onClick={() => handleOpenProductFocus(product, activeColor)}
-                          className="text-left text-sm sm:text-base font-semibold text-[#141413] group-hover:text-[#D91C24] transition-colors cursor-pointer truncate"
+                          className="text-left font-serif text-base sm:text-xl font-bold text-[#141413] group-hover:text-[#D91C24] transition-colors cursor-pointer truncate leading-tight"
                         >
                           {product.name}
                         </button>
 
                         {product.colors.length > 1 && (
                           <div
-                            className="flex flex-wrap items-center sm:justify-end gap-1.5 shrink-0 pt-0.5 sm:pt-0"
+                            className="flex flex-wrap items-center sm:justify-end gap-1.5 shrink-0"
                             role="group"
                             aria-label={`Culori disponibile pentru ${product.name}`}
                           >
@@ -1047,6 +1032,29 @@ export default function App() {
                               );
                             })}
                           </div>
+                        )}
+                      </div>
+
+                      {/* Highlighted High-Contrast Price Tag */}
+                      <button
+                        type="button"
+                        onClick={() => handleOpenProductFocus(product, activeColor)}
+                        className="w-full text-left flex flex-wrap items-baseline justify-between gap-x-1.5 gap-y-0.5 px-2.5 py-2 sm:px-3.5 sm:py-2.5 rounded-xl bg-[#141413] group-hover:bg-[#D91C24] text-white shadow-xs transition-colors duration-200 cursor-pointer focus:outline-none"
+                      >
+                        <span className="font-sans text-[15px] sm:text-xl font-extrabold tracking-tight tabular-nums leading-none">
+                          {formatRon(product.priceRon)}
+                        </span>
+                        <span className="font-sans font-medium text-[9px] sm:text-[11px] text-white/80 whitespace-nowrap">
+                          (TVA inclus)
+                        </span>
+                      </button>
+
+                      {/* Availability / Size Range Micro-line */}
+                      <div className="text-[11px] sm:text-xs text-[#575551] font-mono tabular-nums truncate">
+                        {getTotalStockForColor(product, activeColor.id) === 0 ? (
+                          <span className="text-[#D91C24] font-bold">Stoc epuizat</span>
+                        ) : (
+                          <span>Mărimi {product.sizeRangeLabel}</span>
                         )}
                       </div>
                     </div>
