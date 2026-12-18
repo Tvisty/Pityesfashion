@@ -184,14 +184,22 @@ service cloud.firestore {
     match /products/{productId} {
       allow get: if isValidId(productId) && existing().priceRon >= 1;
       allow list: if resource.data.priceRon >= 1;
-      allow create: if isValidId(productId) && isValidProduct(incoming()) && incoming().id == productId;
+      allow create: if isAdmin() && isValidId(productId) && isValidProduct(incoming()) && incoming().id == productId;
       allow update: if isValidId(productId) && isValidProduct(incoming()) &&
         incoming().id == existing().id &&
         (
-          isAdmin() ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['priceRon', 'sizes', 'colorSizes', 'updatedAt', 'isActive', 'hiddenColorIds'])
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['priceRon', 'sizes', 'colorSizes', 'updatedAt', 'isActive', 'hiddenColorIds'])
+          ) ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['sizes', 'colorSizes', 'updatedAt']) &&
+            incoming().priceRon == existing().priceRon &&
+            (!('isActive' in existing()) || incoming().isActive == existing().isActive) &&
+            (!('hiddenColorIds' in existing()) || incoming().hiddenColorIds == existing().hiddenColorIds)
+          )
         );
-      allow delete: if isValidId(productId) && isAdmin();
+      allow delete: if isAdmin() && isValidId(productId);
     }
 
     // 2. Orders Collection (/orders/{orderId})
@@ -199,14 +207,11 @@ service cloud.firestore {
       allow get: if isValidId(orderId) && existing().totalRon >= 0;
       allow list: if resource.data.totalRon >= 0;
       allow create: if isValidId(orderId) && isValidOrder(incoming()) && incoming().id == orderId;
-      allow update: if isValidId(orderId) && isValidOrder(incoming()) &&
+      allow update: if isAdmin() && isValidId(orderId) && isValidOrder(incoming()) &&
         incoming().id == existing().id &&
         incoming().createdAt == existing().createdAt &&
-        (
-          isAdmin() ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['status'])
-        );
-      allow delete: if isValidId(orderId) && (isAdmin() || existing().totalRon >= 0);
+        incoming().diff(existing()).affectedKeys().hasOnly(['status']);
+      allow delete: if isAdmin() && isValidId(orderId);
     }
 
     // 3. Customers Collection (/customers/{customerId})
@@ -221,19 +226,19 @@ service cloud.firestore {
           isAdmin() ||
           incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'city', 'address', 'passwordHash'])
         );
-      allow delete: if isValidId(customerId) && isAdmin();
+      allow delete: if isAdmin() && isValidId(customerId);
     }
 
     // 4. Admins Collection (/admins/{adminId})
     match /admins/{adminId} {
       allow get: if isValidId(adminId);
       allow list: if resource.data.role == 'superadmin';
-      allow create: if isValidId(adminId) && isValidAdminMember(incoming()) && incoming().id == adminId;
-      allow update: if isValidId(adminId) && isValidAdminMember(incoming()) &&
+      allow create: if isAdmin() && isValidId(adminId) && isValidAdminMember(incoming()) && incoming().id == adminId;
+      allow update: if isAdmin() && isValidId(adminId) && isValidAdminMember(incoming()) &&
         incoming().id == existing().id &&
         incoming().addedAt == existing().addedAt &&
         incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'role']);
-      allow delete: if isValidId(adminId) &&
+      allow delete: if isAdmin() && isValidId(adminId) &&
         existing().email != 'gleczfalvi@gmail.com' &&
         existing().email != 'miklosalexa96@gmail.com';
     }

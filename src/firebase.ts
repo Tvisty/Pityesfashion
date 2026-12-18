@@ -6,6 +6,8 @@ import {
   signInWithEmailAndPassword,
   signOut,
   onAuthStateChanged,
+  sendEmailVerification,
+  reload,
   User,
 } from 'firebase/auth';
 import {
@@ -238,13 +240,75 @@ export function sanitizeOrderPayload(order: OrderRecord): OrderRecord {
   };
 }
 
-export async function saveProductInventoryToDb(product: ProductItem): Promise<void> {
+/**
+ * Targeted field-level updates for Admin Dashboard edits.
+ * Never uses full-document setDoc so editing stock/visibility can never overwrite priceRon (and vice versa).
+ */
+export async function updateProductPriceInDb(
+  productId: string,
+  priceRon: number
+): Promise<void> {
+  const safeId = String(productId).slice(0, 64);
+  const safePrice = Math.max(1, Math.min(100000, roundRon(Number(priceRon) || 1)));
+  const path = `products/${safeId}`;
+  try {
+    await updateDoc(doc(db, 'products', safeId), {
+      priceRon: safePrice,
+      updatedAt: new Date().toISOString().slice(0, 64),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateProductStockInDb(product: ProductItem): Promise<void> {
   const payload = sanitizeProductPayload(product);
   const path = `products/${payload.id}`;
   try {
-    await setDoc(doc(db, 'products', payload.id), payload);
+    await updateDoc(doc(db, 'products', payload.id), {
+      sizes: payload.sizes,
+      colorSizes: payload.colorSizes,
+      updatedAt: payload.updatedAt,
+    });
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateProductVisibilityInDb(
+  productId: string,
+  updates: { isActive?: boolean; hiddenColorIds?: string[] },
+  validColorIds?: string[]
+): Promise<void> {
+  const safeId = String(productId).slice(0, 64);
+  const path = `products/${safeId}`;
+  const patch: Record<string, unknown> = {
+    updatedAt: new Date().toISOString().slice(0, 64),
+  };
+
+  if (typeof updates.isActive === 'boolean') {
+    patch.isActive = updates.isActive;
+  }
+
+  if (Array.isArray(updates.hiddenColorIds)) {
+    const validSet = validColorIds ? new Set(validColorIds) : null;
+    patch.hiddenColorIds = Array.from(
+      new Set(
+        updates.hiddenColorIds
+          .filter(
+            (id): id is string =>
+              typeof id === 'string' && (!validSet || validSet.has(id))
+          )
+          .map((id) => id.trim().slice(0, 64))
+          .filter((id) => id.length >= 1)
+      )
+    ).slice(0, 20);
+  }
+
+  try {
+    await updateDoc(doc(db, 'products', safeId), patch);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
@@ -502,49 +566,7 @@ export function getDefaultSuperadmins(): SuperadminRecord[] {
   ];
 }
 
-export async function ensureInitialFirestoreData(
-  initialProducts: ProductItem[] = PRODUCTS,
-  _initialOrders: OrderRecord[] = [],
-  cachedCustomer?: CustomerProfile | null
-): Promise<void> {
-  try {
-    const productsQuery = query(collection(db, 'products'), where('priceRon', '>=', 1));
-    const existingProductsSnap = await getDocs(productsQuery);
-    const existingIds = new Set(existingProductsSnap.docs.map((d) => d.id));
-    for (const product of initialProducts) {
-      if (!existingIds.has(product.id)) {
-        await saveProductInventoryToDb(product);
-      }
-    }
-
-    // Ensure founding superadmins (gleczfalvi@gmail.com & miklosalexa96@gmail.com) are seeded in /admins
-    for (const defaultAdmin of getDefaultSuperadmins()) {
-      const adminSnap = await getDoc(doc(db, 'admins', defaultAdmin.id));
-      if (!adminSnap.exists()) {
-        await setDoc(doc(db, 'admins', defaultAdmin.id), defaultAdmin);
-      }
-    }
-
-    // Sync any locally cached customer account into the active Firestore database
-    if (cachedCustomer && cachedCustomer.id && cachedCustomer.email) {
-      const custSnap = await getDoc(doc(db, 'customers', cachedCustomer.id));
-      if (!custSnap.exists()) {
-        await setDoc(doc(db, 'customers', cachedCustomer.id), {
-          id: cachedCustomer.id.slice(0, 128),
-          fullName: (cachedCustomer.fullName || 'Client PIT YES').slice(0, 120),
-          email: cachedCustomer.email.trim().toLowerCase().slice(0, 120),
-          phone: (cachedCustomer.phone || '0700000000').slice(0, 30),
-          city: (cachedCustomer.city || '').slice(0, 100),
-          address: (cachedCustomer.address || '').slice(0, 250),
-          passwordHash: (cachedCustomer.passwordHash || 'google_oauth_verified').slice(0, 128),
-          createdAt: (cachedCustomer.createdAt || '04.12.2026').slice(0, 64),
-        });
-      }
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'products');
-  }
-}
+// Automatic startup seeding intentionally removed so storefront visits can NEVER overwrite Firestore products or admins.
 
 export function subscribeToProductsInventory(
   onUpdate: (inventoryById: Record<string, ProductInventoryDoc>) => void
@@ -705,7 +727,7 @@ export async function loginCustomerInDb(
         }
       }
 
-      if (firebaseAuthSuccess || cleanInput === PRIMARY_SUPERADMIN_EMAIL) {
+      if (firebaseAuthSuccess) {
         const nowStr = new Date().toLocaleString('ro-RO', {
           day: '2-digit',
           month: '2-digit',
@@ -958,7 +980,7 @@ export async function loginSuperadminWithEmailInDb(
     throw new Error('Te rugăm să introduci adresa de email de Superadmin.');
   }
 
-  // Also check directly in Firestore /admins/{adminId} in case the list hasn't synced yet
+  // Verify email is on the authorized Superadmin list before attempting sign-in
   let authorized = isSuperadminEmail(cleanEmail, superadmins);
   if (!authorized) {
     const adminId = emailToAdminId(cleanEmail);
@@ -976,8 +998,68 @@ export async function loginSuperadminWithEmailInDb(
     );
   }
 
-  const profile = await loginCustomerInDb(cleanEmail, password);
-  return profile;
+  // Always authenticate via real Firebase Auth so Firestore security rules receive a valid auth token
+  let authUser: User;
+  try {
+    const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
+    authUser = cred.user;
+  } catch (authErr) {
+    const code =
+      typeof authErr === 'object' && authErr !== null && 'code' in authErr
+        ? String((authErr as { code?: string }).code || '')
+        : '';
+    if (
+      code === 'auth/wrong-password' ||
+      code === 'auth/invalid-credential' ||
+      code === 'auth/user-not-found'
+    ) {
+      throw new Error(
+        'Emailul sau parola nu corespund contului Firebase Auth. Dacă te autentifici de obicei cu Google, folosește butonul „Continuă cu Google (Superadmin)”.'
+      );
+    }
+    if (code === 'auth/too-many-requests') {
+      throw new Error(
+        'Prea multe încercări eșuate. Așteaptă câteva minute sau folosește autentificarea cu Google.'
+      );
+    }
+    throw new Error(
+      'Autentificarea Firebase a eșuat. Încearcă din nou sau folosește butonul „Continuă cu Google (Superadmin)”.'
+    );
+  }
+
+  const customerId = emailToCustomerId(cleanEmail);
+  try {
+    const snap = await getDoc(doc(db, 'customers', customerId));
+    if (snap.exists()) {
+      return snap.data() as CustomerProfile;
+    }
+  } catch {
+    // Non-critical if customer doc read fails
+  }
+
+  const nowStr = new Date().toLocaleString('ro-RO', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  return {
+    id: customerId,
+    fullName:
+      authUser.displayName ||
+      (cleanEmail === PRIMARY_SUPERADMIN_EMAIL
+        ? 'Gleczfalvi (Superadmin)'
+        : cleanEmail === SECONDARY_SUPERADMIN_EMAIL
+          ? 'Miklos Alexa (Superadmin)'
+          : cleanEmail.split('@')[0]),
+    email: cleanEmail.slice(0, 120),
+    phone: cleanEmail === SECONDARY_SUPERADMIN_EMAIL ? '0749297331' : '0740000000',
+    city: '',
+    address: '',
+    passwordHash: 'firebase_auth_verified',
+    createdAt: nowStr.slice(0, 64),
+  };
 }
 
 export async function loginSuperadminWithGoogleInDb(
@@ -1013,7 +1095,22 @@ export async function signOutAdmin(): Promise<void> {
   await signOut(auth);
 }
 
+export async function sendSuperadminVerificationEmail(): Promise<void> {
+  if (!auth.currentUser) {
+    throw new Error('Nu există o sesiune activă. Autentifică-te din nou.');
+  }
+  await sendEmailVerification(auth.currentUser);
+}
+
+export async function reloadCurrentAuthUser(): Promise<User | null> {
+  if (!auth.currentUser) return null;
+  await reload(auth.currentUser);
+  await auth.currentUser.getIdToken(true);
+  return auth.currentUser;
+}
+
 export function subscribeToAuthState(callback: (user: User | null) => void): () => void {
   return onAuthStateChanged(auth, callback);
 }
+
 

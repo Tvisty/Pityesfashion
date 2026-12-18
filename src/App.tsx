@@ -44,16 +44,20 @@ import { AdminDashboard } from './components/AdminDashboard';
 import { CustomerAccountModal } from './components/CustomerAccountModal';
 import { PolicyModal, PolicySection } from './components/PolicyModal';
 import { ContactModal } from './components/ContactModal';
+import type { User as FirebaseUser } from 'firebase/auth';
 import {
   CustomerProfile,
   SuperadminRecord,
   getDefaultSuperadmins,
   isSuperadminEmail,
-  ensureInitialFirestoreData,
+  subscribeToAuthState,
+  signOutAdmin,
   subscribeToProductsInventory,
   subscribeToOrders,
   subscribeToSuperadmins,
-  saveProductInventoryToDb,
+  updateProductPriceInDb,
+  updateProductStockInDb,
+  updateProductVisibilityInDb,
   decrementOrderStockInDb,
   saveOrderToDb,
   updateOrderStatusInDb,
@@ -178,6 +182,9 @@ export default function App() {
   const [superadmins, setSuperadmins] = useState<SuperadminRecord[]>(() =>
     getDefaultSuperadmins()
   );
+  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
+  const [hasRemoteInventoryLoaded, setHasRemoteInventoryLoaded] = useState<boolean>(false);
+  const [adminSaveError, setAdminSaveError] = useState<string | null>(null);
   const [heroImgError, setHeroImgError] = useState<boolean>(false);
   const [externalConfirmedOrder, setExternalConfirmedOrder] = useState<OrderRecord | null>(null);
 
@@ -194,12 +201,15 @@ export default function App() {
     }
   };
 
-  // Initialize and subscribe to real-time Firestore database for products, orders & superadmins
+  // Subscribe to real-time Firestore database & Firebase Auth state (never auto-seeds or overwrites products)
   useEffect(() => {
-    void ensureInitialFirestoreData(loadInitialProducts(), loadInitialOrders(), customerProfile);
+    const unsubAuth = subscribeToAuthState((user) => {
+      setFirebaseUser(user);
+    });
 
     const unsubProducts = subscribeToProductsInventory((inventoryById) => {
       if (Object.keys(inventoryById).length === 0) return;
+      setHasRemoteInventoryLoaded(true);
       let mergedProductsSnapshot: ProductItem[] | null = null;
       setProducts((prevProducts) => {
         const nextProducts = prevProducts.map((prod) => {
@@ -237,6 +247,7 @@ export default function App() {
     });
 
     return () => {
+      unsubAuth();
       unsubProducts();
       unsubOrders();
       unsubSuperadmins();
@@ -429,14 +440,47 @@ export default function App() {
     void decrementOrderStockInDb(newOrder.items);
   };
 
+  const reportAdminWriteError = (err: unknown, actionLabel: string) => {
+    const raw = err instanceof Error ? err.message : String(err);
+    if (
+      raw.includes('permission-denied') ||
+      raw.includes('Missing or insufficient permissions')
+    ) {
+      setAdminSaveError(
+        `Modificarea (${actionLabel}) a fost respinsă de securitate. Asigură-te că ești autentificat cu un cont Superadmin verificat (Google sau email verificat).`
+      );
+    } else {
+      setAdminSaveError(
+        `Nu s-a putut salva modificarea (${actionLabel}). Verifică conexiunea și încearcă din nou.`
+      );
+    }
+  };
+
+  const guardAdminRemoteReady = (): boolean => {
+    if (!hasRemoteInventoryLoaded) {
+      setAdminSaveError(
+        'Datele live din baza de date încă se încarcă. Așteaptă o secundă înainte de a salva modificări.'
+      );
+      return false;
+    }
+    setAdminSaveError(null);
+    return true;
+  };
+
+  const handleAdminLogout = () => {
+    handleCustomerChange(null);
+    setAdminSaveError(null);
+    void signOutAdmin();
+  };
+
   const handleAdminUpdatePrice = (productId: string, newPriceRon: number) => {
+    if (!guardAdminRemoteReady()) return;
     const updatedProducts = updateProductPrice(products, productId, newPriceRon);
     setProducts(updatedProducts);
-    const target = updatedProducts.find((p) => p.id === productId);
-    if (target) {
-      void saveProductInventoryToDb(target);
-    }
     const safePrice = Math.max(1, Math.min(100000, roundRon(newPriceRon)));
+    void updateProductPriceInDb(productId, safePrice).catch((err) =>
+      reportAdminWriteError(err, 'actualizare preț')
+    );
     setCart((prev) =>
       prev.map((item) =>
         item.productId === productId ? { ...item, priceRon: safePrice } : item
@@ -450,6 +494,7 @@ export default function App() {
     newStock: number,
     colorId: string
   ) => {
+    if (!guardAdminRemoteReady()) return;
     const updatedProducts = updateProductSizeStock(
       products,
       productId,
@@ -460,7 +505,9 @@ export default function App() {
     setProducts(updatedProducts);
     const target = updatedProducts.find((p) => p.id === productId);
     if (target) {
-      void saveProductInventoryToDb(target);
+      void updateProductStockInDb(target).catch((err) =>
+        reportAdminWriteError(err, 'actualizare stoc')
+      );
     }
   };
 
@@ -469,6 +516,7 @@ export default function App() {
     newStock: number,
     colorId?: string
   ) => {
+    if (!guardAdminRemoteReady()) return;
     const updatedProducts = setAllSizesStockForProduct(
       products,
       productId,
@@ -478,7 +526,9 @@ export default function App() {
     setProducts(updatedProducts);
     const target = updatedProducts.find((p) => p.id === productId);
     if (target) {
-      void saveProductInventoryToDb(target);
+      void updateProductStockInDb(target).catch((err) =>
+        reportAdminWriteError(err, 'actualizare stoc rapid')
+      );
     }
   };
 
@@ -488,6 +538,7 @@ export default function App() {
     inStock: boolean,
     colorId: string
   ) => {
+    if (!guardAdminRemoteReady()) return;
     const updatedProducts = setProductSizeAvailability(
       products,
       productId,
@@ -498,11 +549,14 @@ export default function App() {
     setProducts(updatedProducts);
     const target = updatedProducts.find((p) => p.id === productId);
     if (target) {
-      void saveProductInventoryToDb(target);
+      void updateProductStockInDb(target).catch((err) =>
+        reportAdminWriteError(err, 'disponibilitate mărime')
+      );
     }
   };
 
   const handleAdminSetAllSizesAvailable = (productId: string, colorId?: string) => {
+    if (!guardAdminRemoteReady()) return;
     const updatedProducts = setAllSizesAvailabilityForProduct(
       products,
       productId,
@@ -513,17 +567,19 @@ export default function App() {
     setProducts(updatedProducts);
     const target = updatedProducts.find((p) => p.id === productId);
     if (target) {
-      void saveProductInventoryToDb(target);
+      void updateProductStockInDb(target).catch((err) =>
+        reportAdminWriteError(err, 'disponibilitate mărimi')
+      );
     }
   };
 
   const handleAdminToggleProductActive = (productId: string, isActive: boolean) => {
+    if (!guardAdminRemoteReady()) return;
     const updatedProducts = setProductActive(products, productId, isActive);
     setProducts(updatedProducts);
-    const target = updatedProducts.find((p) => p.id === productId);
-    if (target) {
-      void saveProductInventoryToDb(target);
-    }
+    void updateProductVisibilityInDb(productId, { isActive }).catch((err) =>
+      reportAdminWriteError(err, 'vizibilitate model')
+    );
     if (!isActive) {
       setCart((prev) => prev.filter((item) => item.productId !== productId));
       if (focusedProductId === productId) {
@@ -536,12 +592,15 @@ export default function App() {
     category: GarmentCategory,
     isActive: boolean
   ) => {
+    if (!guardAdminRemoteReady()) return;
     const updatedProducts = setCategoryProductsActive(products, category, isActive);
     setProducts(updatedProducts);
     const deactivatedIds = new Set<string>();
     for (const prod of updatedProducts) {
       if (category === 'toate' || prod.category === category) {
-        void saveProductInventoryToDb(prod);
+        void updateProductVisibilityInDb(prod.id, { isActive }).catch((err) =>
+          reportAdminWriteError(err, 'vizibilitate categorie')
+        );
         if (!isActive) {
           deactivatedIds.add(prod.id);
         }
@@ -556,11 +615,16 @@ export default function App() {
   };
 
   const handleAdminToggleColorVisibility = (productId: string, colorId: string) => {
+    if (!guardAdminRemoteReady()) return;
     const updatedProducts = toggleProductColorVisibility(products, productId, colorId);
     setProducts(updatedProducts);
     const target = updatedProducts.find((p) => p.id === productId);
     if (target) {
-      void saveProductInventoryToDb(target);
+      void updateProductVisibilityInDb(
+        productId,
+        { hiddenColorIds: target.hiddenColorIds ?? [] },
+        target.colors.map((c) => c.id)
+      ).catch((err) => reportAdminWriteError(err, 'vizibilitate culoare'));
       if (target.hiddenColorIds?.includes(colorId)) {
         setCart((prev) =>
           prev.filter((item) => !(item.productId === productId && item.color.id === colorId))
@@ -570,13 +634,19 @@ export default function App() {
   };
 
   const handleAdminUpdateOrderStatus = (orderId: string, status: OrderStatus) => {
+    setAdminSaveError(null);
     setOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, status } : o)));
-    void updateOrderStatusInDb(orderId, status);
+    void updateOrderStatusInDb(orderId, status).catch((err) =>
+      reportAdminWriteError(err, 'actualizare status comandă')
+    );
   };
 
   const handleAdminDeleteOrder = (orderId: string) => {
+    setAdminSaveError(null);
     setOrders((prev) => prev.filter((o) => o.id !== orderId));
-    void deleteOrderFromDb(orderId);
+    void deleteOrderFromDb(orderId).catch((err) =>
+      reportAdminWriteError(err, 'ștergere comandă')
+    );
   };
 
   return (
@@ -1378,7 +1448,13 @@ export default function App() {
           orders={orders}
           superadmins={superadmins}
           currentCustomer={customerProfile}
+          firebaseUser={firebaseUser}
+          hasRemoteInventoryLoaded={hasRemoteInventoryLoaded}
+          adminSaveError={adminSaveError}
+          onClearAdminSaveError={() => setAdminSaveError(null)}
+          onFirebaseUserRefreshed={(u) => setFirebaseUser(u)}
           onCustomerChange={handleCustomerChange}
+          onAdminLogout={handleAdminLogout}
           onClose={() => setIsAdminOpen(false)}
           onUpdatePrice={handleAdminUpdatePrice}
           onUpdateSizeStock={handleAdminUpdateSizeStock}

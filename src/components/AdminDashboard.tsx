@@ -23,7 +23,9 @@ import {
   AlertCircle,
   Eye,
   EyeOff,
+  RefreshCw,
 } from 'lucide-react';
+import type { User as FirebaseUser } from 'firebase/auth';
 import {
   ProductItem,
   OrderRecord,
@@ -46,6 +48,8 @@ import {
   isSuperadminEmail,
   loginSuperadminWithEmailInDb,
   loginSuperadminWithGoogleInDb,
+  sendSuperadminVerificationEmail,
+  reloadCurrentAuthUser,
 } from '../firebase';
 
 interface AdminDashboardProps {
@@ -53,7 +57,13 @@ interface AdminDashboardProps {
   orders: OrderRecord[];
   superadmins: SuperadminRecord[];
   currentCustomer: CustomerProfile | null;
+  firebaseUser: FirebaseUser | null;
+  hasRemoteInventoryLoaded: boolean;
+  adminSaveError: string | null;
+  onClearAdminSaveError: () => void;
+  onFirebaseUserRefreshed: (user: FirebaseUser | null) => void;
   onCustomerChange: (profile: CustomerProfile | null) => void;
+  onAdminLogout: () => void;
   onClose: () => void;
   onUpdatePrice: (productId: string, newPriceRon: number) => void;
   onUpdateSizeStock: (productId: string, sizeCode: string, newStock: number, colorId: string) => void;
@@ -103,7 +113,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   orders,
   superadmins,
   currentCustomer,
+  firebaseUser,
+  hasRemoteInventoryLoaded,
+  adminSaveError,
+  onClearAdminSaveError,
+  onFirebaseUserRefreshed,
   onCustomerChange,
+  onAdminLogout,
   onClose,
   onUpdatePrice,
   onUpdateSizeStock,
@@ -125,16 +141,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [savedNoticeId, setSavedNoticeId] = useState<string | null>(null);
   const [selectedColorByProduct, setSelectedColorByProduct] = useState<Record<string, string>>({});
 
-  // Superadmin Login state
+  // Superadmin Login & Verification state
   const [loginEmail, setLoginEmail] = useState<string>('');
   const [loginPassword, setLoginPassword] = useState<string>('');
   const [loginLoading, setLoginLoading] = useState<boolean>(false);
   const [loginError, setLoginError] = useState<string | null>(null);
+  const [verifyNotice, setVerifyNotice] = useState<string | null>(null);
+  const [verifyLoading, setVerifyLoading] = useState<boolean>(false);
 
+  // Require real Firebase Auth superadmin session (localStorage alone can never grant Admin access)
   const isAuthenticatedSuperadmin = useMemo(
-    () => Boolean(currentCustomer && isSuperadminEmail(currentCustomer.email, superadmins)),
-    [currentCustomer, superadmins]
+    () => Boolean(firebaseUser && isSuperadminEmail(firebaseUser.email, superadmins)),
+    [firebaseUser, superadmins]
   );
+  const isEmailVerified = Boolean(firebaseUser?.emailVerified);
+  const canPersistAdminWrites =
+    isAuthenticatedSuperadmin && isEmailVerified && hasRemoteInventoryLoaded;
 
   const stats = useMemo(() => {
     const activeOrders = orders.filter((o) => o.status !== 'anulata');
@@ -201,6 +223,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   }, [products, categoryFilter, visibilityFilter, searchQuery]);
 
   const handlePriceCommit = (product: ProductItem, rawValue: string) => {
+    if (!canPersistAdminWrites) return;
     const parsed = parsePriceInput(rawValue);
     if (!Number.isNaN(parsed) && parsed >= 1) {
       onUpdatePrice(product.id, parsed);
@@ -214,6 +237,46 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       delete next[product.id];
       return next;
     });
+  };
+
+  const handleSendVerificationEmail = async () => {
+    setVerifyNotice(null);
+    setVerifyLoading(true);
+    try {
+      await sendSuperadminVerificationEmail();
+      setVerifyNotice(
+        'Emailul de verificare a fost trimis! Verifică inbox-ul (și folderul Spam), apasă pe link, apoi apasă „Am verificat — Reîncarcă”.'
+      );
+    } catch (err) {
+      setVerifyNotice(
+        err instanceof Error
+          ? err.message
+          : 'Nu s-a putut trimite emailul de verificare. Poți folosi și „Autentifică-te cu Google”.'
+      );
+    } finally {
+      setVerifyLoading(false);
+    }
+  };
+
+  const handleReloadVerificationStatus = async () => {
+    setVerifyNotice(null);
+    setVerifyLoading(true);
+    try {
+      const refreshed = await reloadCurrentAuthUser();
+      onFirebaseUserRefreshed(refreshed);
+      if (refreshed?.emailVerified) {
+        onClearAdminSaveError();
+        setVerifyNotice(null);
+      } else {
+        setVerifyNotice(
+          'Emailul nu apare încă verificat. Deschide link-ul din emailul primit sau conectează-te direct cu Google.'
+        );
+      }
+    } catch {
+      setVerifyNotice('Nu s-a putut reîmprospăta sesiunea. Încearcă din nou.');
+    } finally {
+      setVerifyLoading(false);
+    }
   };
 
   const handleSuperadminEmailLogin = async (e: React.FormEvent) => {
@@ -247,6 +310,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     try {
       const profile = await loginSuperadminWithGoogleInDb(superadmins);
       onCustomerChange(profile);
+      onClearAdminSaveError();
     } catch (err) {
       setLoginError(
         err instanceof Error
@@ -318,14 +382,27 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </p>
             </div>
 
-            {currentCustomer && !isSuperadminEmail(currentCustomer.email, superadmins) && (
+            {firebaseUser && !isSuperadminEmail(firebaseUser.email, superadmins) && (
               <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 text-xs flex items-start gap-2.5">
                 <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
                 <div>
                   <p className="font-bold">Cont fără acces de Superadmin</p>
                   <p className="mt-0.5">
-                    Ești conectat ca <strong>{currentCustomer.email}</strong>, care este un cont de
+                    Ești conectat ca <strong>{firebaseUser.email}</strong>, care este un cont de
                     client. Autentifică-te mai jos cu un cont de Superadmin.
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {!firebaseUser && currentCustomer && isSuperadminEmail(currentCustomer.email, superadmins) && (
+              <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 text-xs flex items-start gap-2.5">
+                <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-bold">Reconectare securizată necesară</p>
+                  <p className="mt-0.5">
+                    Pentru protecția prețurilor și stocurilor, panoul Admin necesită autentificare
+                    activă cu Google sau email și parolă.
                   </p>
                 </div>
               </div>
@@ -439,7 +516,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </span>
               </div>
               <p className="text-xs text-[#575551]">
-                Autentificat ca: <strong className="text-[#141413]">{currentCustomer?.email}</strong>
+                Autentificat ca: <strong className="text-[#141413]">{firebaseUser?.email}</strong>
               </p>
             </div>
           </div>
@@ -498,7 +575,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => onCustomerChange(null)}
+              onClick={onAdminLogout}
               title="Deconectează contul de Superadmin"
               className="inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-semibold text-[#575551] hover:text-[#D91C24] bg-[#E2DFD7] hover:bg-[#D5D1C7] rounded-full transition-colors cursor-pointer whitespace-nowrap"
             >
@@ -520,6 +597,85 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
       {/* ==================== MAIN DASHBOARD CONTENT ==================== */}
       <div className="w-full max-w-[1440px] mx-auto px-6 sm:px-10 lg:px-16 py-8 space-y-8 flex-1">
+        {/* Email Verification Guard Banner */}
+        {!isEmailVerified && (
+          <div className="p-5 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 space-y-3">
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+              <div className="space-y-1 text-xs">
+                <p className="font-bold text-sm text-amber-950">
+                  Verificare email necesară pentru salvarea modificărilor
+                </p>
+                <p className="leading-relaxed">
+                  Pentru a proteja prețurile și stocurile împotriva modificărilor neautorizate,
+                  baza de date acceptă salvări doar de la conturi Superadmin cu email confirmat.
+                  Poți confirma emailul <strong>{firebaseUser?.email}</strong> sau te poți conecta
+                  instant cu Google.
+                </p>
+              </div>
+            </div>
+            {verifyNotice && (
+              <p className="text-xs font-semibold text-amber-900 bg-amber-100/80 px-3.5 py-2 rounded-xl">
+                {verifyNotice}
+              </p>
+            )}
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={handleSendVerificationEmail}
+                disabled={verifyLoading}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-xl bg-[#141413] hover:bg-[#D91C24] disabled:opacity-50 text-white transition-colors cursor-pointer"
+              >
+                <Mail className="w-3.5 h-3.5" />
+                <span>Trimite Email de Verificare</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleReloadVerificationStatus}
+                disabled={verifyLoading}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-xl bg-white hover:bg-amber-100 border border-amber-300 text-amber-950 transition-colors cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${verifyLoading ? 'animate-spin' : ''}`} />
+                <span>Am verificat — Reîncarcă</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleSuperadminGoogleLogin}
+                disabled={loginLoading}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white transition-colors cursor-pointer"
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>Autentifică-te cu Google</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Remote Sync Loading Notice */}
+        {!hasRemoteInventoryLoaded && (
+          <div className="p-4 rounded-2xl bg-[#F6F4F0] border border-[#141413]/15 text-xs text-[#575551] flex items-center gap-2.5">
+            <RefreshCw className="w-4 h-4 animate-spin text-[#141413] shrink-0" />
+            <span>Se încarcă prețurile și stocurile reale din baza de date...</span>
+          </div>
+        )}
+
+        {/* Save Error Banner */}
+        {adminSaveError && (
+          <div className="p-4 rounded-2xl bg-rose-50 border border-rose-300 text-rose-950 text-xs flex items-start justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <AlertCircle className="w-4 h-4 text-[#D91C24] shrink-0 mt-0.5" />
+              <span className="font-semibold leading-relaxed">{adminSaveError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={onClearAdminSaveError}
+              className="text-xs font-bold text-[#D91C24] hover:underline shrink-0 cursor-pointer"
+            >
+              Închide
+            </button>
+          </div>
+        )}
+
         {/* 4 Summary KPI Cards */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="p-5 rounded-2xl bg-[#F6F4F0] border border-[#141413]/10 flex flex-col justify-between">
@@ -646,7 +802,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </p>
               </div>
             ) : (
-              <div className="space-y-4">
+              <fieldset disabled={!canPersistAdminWrites} className="space-y-4 disabled:opacity-65">
                 {filteredOrders.map((order) => {
                   const statusMeta = ORDER_STATUS_META[order.status];
                   return (
@@ -825,7 +981,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </article>
                   );
                 })}
-              </div>
+              </fieldset>
             )}
           </section>
         )}
@@ -904,8 +1060,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
+                    disabled={!canPersistAdminWrites}
                     onClick={() => onSetCategoryProductsActive(categoryFilter, true)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-xl bg-emerald-100 text-emerald-900 hover:bg-emerald-700 hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-xl bg-emerald-100 text-emerald-900 hover:bg-emerald-700 hover:text-white disabled:opacity-50 disabled:pointer-events-none transition-colors cursor-pointer whitespace-nowrap"
                   >
                     <Eye className="w-3.5 h-3.5" />
                     <span>
@@ -916,8 +1073,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </button>
                   <button
                     type="button"
+                    disabled={!canPersistAdminWrites}
                     onClick={() => onSetCategoryProductsActive(categoryFilter, false)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-xl bg-rose-100 text-rose-900 hover:bg-[#D91C24] hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-xl bg-rose-100 text-rose-900 hover:bg-[#D91C24] hover:text-white disabled:opacity-50 disabled:pointer-events-none transition-colors cursor-pointer whitespace-nowrap"
                   >
                     <EyeOff className="w-3.5 h-3.5" />
                     <span>
@@ -942,7 +1100,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </p>
               </div>
             ) : (
-            <div className="space-y-5">
+            <fieldset disabled={!canPersistAdminWrites} className="space-y-5 disabled:opacity-65">
               {filteredProducts.map((product) => {
                 const totalStock = getTotalProductStock(product);
                 const selectedColorId =
@@ -1403,7 +1561,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </article>
                 );
               })}
-            </div>
+            </fieldset>
             )}
           </section>
         )}
